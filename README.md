@@ -1,9 +1,11 @@
 # passhash
-Creates password hashes with argon2, scrypt, bcrypt or pbkdf2. The output
+Creates and verifies password hashes with argon2, scrypt, bcrypt or pbkdf2. The output
 contains all parameters needed to verify it.
 
 ```sh
-$ passhash foo
+$ passhash
+Password:
+Repeat password:
 $argon2id$v=19$m=65536,t=3,p=4$MDEyMzQ1Njc4OWFiY2RlZg$rxWIgpGamqXL9K8cEu3+20clewzbBsfikVG5NNdZebU
 ```
 
@@ -38,11 +40,19 @@ $ gh attestation verify passhash_1.0.0_linux_amd64.tar.gz -R gebi/passhash
 
 ## Usage:
 ```
-passhash [flags] [--] <password> [salt]
+passhash [flags] [--] [password [salt]]
+passhash --verify <hash> [flags] [--] [password]
 ```
+Without the password argument, passhash asks for it on a terminal, or else reads it
+from stdin and removes one trailing newline:
+```sh
+$ pass show example | passhash
+```
+Prefer this over the argument, which ends up in the process list and the shell history.
+
 The salt is base64 encoded (standard or url safe alphabet) and at least 8 bytes
 long; by default 16 random bytes are used. Use `--` if the password or salt
-starts with `-`. The password is visible in the process list while passhash runs.
+starts with `-`.
 
 The cost options are the same for all key derivation functions. An option the
 chosen function doesn't support (`-`) is an error.
@@ -68,6 +78,17 @@ and can be raised in any release: set the options explicitly if you depend on th
 
 Hashes: `sha224` `sha256` `sha384` `sha512` `sha3-224` `sha3-256` `sha3-384`
 `sha3-512`, and for compatibility `sha1` `md5` `md4`.
+
+### Verifying a password
+```sh
+$ passhash --verify '$argon2id$v=19$m=65536,t=3,p=4$MDEyMzQ1Njc4OWFiY2RlZg$rxWIgpGamqXL9K8cEu3+20clewzbBsfikVG5NNdZebU'
+Password:
+password matches
+```
+Put the hash in single quotes, otherwise the shell replaces the `$` parts. The exit
+code is 0 if the password matches, 1 if it doesn't or on errors, and 2 for invalid
+arguments or hashes. Only hashes in the formats below are supported. Hashes made with a
+secret key need the same `--mac-key-file` or `--mac-raw-key-file`.
 
 ## Output format:
 ```
@@ -101,7 +122,7 @@ The key must have at least 16 bytes.
 | `hmac-<hash>` | HMAC with any of the hashes above, default `hmac-sha256` |
 | `kmac256` | the native keyed mode of SHA-3 ([NIST SP 800-185](https://doi.org/10.6028/NIST.SP.800-185)), 512 bit output |
 
-To verify a password, compute the hash with the stored parameters and salt, then
+`--verify` supports these hashes too. To verify in your own code, compute the hash with the stored parameters and salt, then
 `MAC(key, hash)` over the raw hash bytes, and compare in constant time.
 
 * Keep the key out of the database and its backups.

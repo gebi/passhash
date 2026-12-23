@@ -60,7 +60,9 @@ jobs:
           sudo dpkg -i dist/passhash_*_linux_amd64.deb
           test "$(command -v passhash)" = /usr/bin/passhash
           passhash --version
-          passhash foo | grep -Eq '^\$argon2id\$v=19\$m=65536,t=3,p=4\$'
+          hash=$(echo foo | passhash)
+          echo "$hash" | grep -Eq '^\$argon2id\$v=19\$m=65536,t=3,p=4\$'
+          echo foo | passhash --verify "$hash"
           sudo dpkg -r passhash
       - uses: actions/upload-artifact@v7
         with:

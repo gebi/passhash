@@ -39,7 +39,7 @@ nfpms:
     formats: [deb]
     maintainer: Michael Gebetsroither <mgebetsroither@mgit.at>
     description: |-
-      create password hashes with argon2, scrypt, bcrypt or pbkdf2
+      create and verify password hashes with argon2, scrypt, bcrypt or pbkdf2
       Prints self-describing hashes with safe default parameters, optionally
       protected with a secret key (HMAC or KMAC256).
     homepage: https://github.com/gebi/passhash

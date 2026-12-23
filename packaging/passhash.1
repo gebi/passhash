@@ -1,12 +1,17 @@
 .TH PASSHASH 1 "December 2026" "passhash" "User Commands"
 .SH NAME
-passhash \- create password hashes with argon2, scrypt, bcrypt or pbkdf2
+passhash \- create and verify password hashes with argon2, scrypt, bcrypt or pbkdf2
 .SH SYNOPSIS
 .B passhash
 .RI [ flags ]
 .RB [ \-\- ]
-.I password
-.RI [ salt ]
+.RI [ "password " [ salt ]]
+.br
+.B passhash \-\-verify
+.I hash
+.RI [ flags ]
+.RB [ \-\- ]
+.RI [ password ]
 .SH DESCRIPTION
 .B passhash
 prints a hash of
@@ -15,7 +20,11 @@ that contains all parameters needed to verify it.
 .I salt
 is base64 encoded and at least 8 bytes long; by default 16 random bytes are used.
 .PP
-The password is visible to other users in the process list while passhash runs.
+Without the
+.I password
+argument, passhash asks for it on a terminal, or else reads it from standard input
+and removes one trailing newline. The argument is visible to other users in the
+process list while passhash runs.
 .SH OPTIONS
 .TP
 .BR \-\-kd " \fIname\fR"
@@ -51,19 +60,27 @@ as key without decoding, including a trailing newline.
 Keyed hash to use with the key: hmac\-sha256 (default), hmac\- with any
 other hash function, or kmac256.
 .TP
+.BR \-\-verify " \fIhash\fR"
+Verify the password against
+.IR hash ,
+which must be in the format printed by passhash. Hashes made with a key also need
+\-\-mac\-key\-file or \-\-mac\-raw\-key\-file.
+.TP
 .BR \-V ", " \-\-version
 Show the version.
 .TP
 .BR \-h ", " \-\-help
 Show the help message, including the list of hash functions.
 .SH EXIT STATUS
-0 on success, 1 on errors while hashing, reading the key or writing the output,
-2 on invalid arguments.
+0 on success, 1 if the password doesn't match or on errors while hashing, reading
+the password or key, or writing the output, 2 on invalid arguments or hashes.
 .SH EXAMPLES
 .nf
-$ passhash foo
-$ passhash \-\-kd scrypt \-m 256M foo
-$ passhash \-\-mac kmac256 \-\-mac\-key\-file key foo
+$ passhash
+$ pass show example | passhash
+$ passhash \-\-verify '$argon2id$v=19$...'
+$ passhash \-\-kd scrypt \-m 256M
+$ passhash \-\-mac kmac256 \-\-mac\-key\-file key
 .fi
 .SH SEE ALSO
 https://github.com/gebi/passhash

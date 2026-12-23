@@ -31,7 +31,7 @@ func writeKey(t *testing.T, content string) string {
 func runOK(t *testing.T, args ...string) string {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	if code := run(args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+	if code := run(args, strings.NewReader(""), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("exit code %d, stderr %q", code, stderr.String())
 	}
 	return strings.TrimSuffix(stdout.String(), "\n")
@@ -175,6 +175,144 @@ func TestMemorySuffix(t *testing.T) {
 	}
 }
 
+func runStdin(stdin string, args ...string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	code := run(args, strings.NewReader(stdin), &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestPasswordFromStdin(t *testing.T) {
+	const hash = "$argon2id$v=19$m=65536,t=3,p=4$" + salt + "$rxWIgpGamqXL9K8cEu3+20clewzbBsfikVG5NNdZebU" // foo
+	for _, tc := range []struct {
+		stdin string
+		code  int
+		want  string
+	}{
+		{"foo", 0, "matches"},
+		{"foo\n", 0, "matches"},
+		{"foo\r\n", 0, "matches"},
+		{"foo ", 1, "doesn't match"},
+		{"foo\n\n", 1, "more than one line"},
+		{"foo\nbar", 1, "more than one line"},
+		{"", 1, "password is empty"},
+		{"\n", 1, "password is empty"},
+	} {
+		code, stdout, stderr := runStdin(tc.stdin, "--verify", hash)
+		if code != tc.code || !strings.Contains(stdout+stderr, tc.want) || (code == 0) != (stderr == "") {
+			t.Errorf("%q: exit code %d, stdout %q, stderr %q", tc.stdin, code, stdout, stderr)
+		}
+	}
+	_, out, _ := runStdin("foo\n", "-t", "1", "-m", "32")
+	runOK(t, "--verify", strings.TrimSpace(out), "foo")
+}
+
+func TestVerify(t *testing.T) {
+	key := writeKey(t, macKey)
+	otherKey := writeKey(t, "x"+macKey[1:])
+	for _, args := range []string{
+		"-m 32 -t 1", "--kd argon2i -m 32", "--kd argon2d -m 32", "--kd scrypt -m 16 -p 2",
+		"--kd bcrypt -t 4", "--kd pbkdf2 -t 5", "--kd pbkdf2 -t 5 --hash sha3-512",
+		"-m 32 --mac kmac256 --mac-key-file " + key, "--kd scrypt -m 16 --mac hmac-sha3-256 --mac-key-file " + key,
+	} {
+		t.Run(args, func(t *testing.T) {
+			hash := runOK(t, append(strings.Fields(args), "foo")...)
+			verify := []string{"--verify", hash}
+			if strings.Contains(args, "--mac") {
+				if code, _, stderr := runStdin("", append(verify, "foo")...); code != 2 || !strings.Contains(stderr, "needs --mac-key-file") {
+					t.Errorf("without key: exit code %d, stderr %q", code, stderr)
+				}
+				if code, _, stderr := runStdin("", append(verify, "--mac-key-file", otherKey, "foo")...); code != 1 || !strings.Contains(stderr, "doesn't match") {
+					t.Errorf("other key: exit code %d, stderr %q", code, stderr)
+				}
+				verify = append(verify, "--mac-key-file", key)
+			}
+			if got := runOK(t, append(verify, "foo")...); got != "password matches" {
+				t.Errorf("got %q", got)
+			}
+			if code, stdout, stderr := runStdin("", append(verify, "bar")...); code != 1 || stdout != "" || !strings.Contains(stderr, "doesn't match") {
+				t.Errorf("wrong password: exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			// no truncated or extended hash may verify
+			for i := range len(hash) {
+				if code, _, _ := runStdin("", append(verify, "--verify", hash[:i], "foo")...); code == 0 {
+					t.Errorf("truncated hash %q verified", hash[:i])
+				}
+			}
+			for _, suffix := range []string{"=", "\n", "$", "A", "AAAA", " ", "\x00"} {
+				if code, _, _ := runStdin("", append(verify, "--verify", hash+suffix, "foo")...); code == 0 {
+					t.Errorf("hash with suffix %q verified", suffix)
+				}
+			}
+		})
+	}
+}
+
+func TestVerifyErrors(t *testing.T) {
+	key := writeKey(t, macKey)
+	const tag = "$" + salt + "$rxWIgpGamqXL9K8cEu3+20clewzbBsfikVG5NNdZebU"
+	bcryptPW := strings.Repeat("a", 72)
+	bcrypted := runOK(t, "--kd", "bcrypt", "-t", "4", bcryptPW)
+	for _, tc := range []struct {
+		hash, args string
+		code       int
+		want       string
+	}{
+		{"", "foo", 2, "single quotes"},
+		{"=19=65536", "foo", 2, "single quotes"},
+		{"$", "foo", 2, "unsupported hash type"},
+		{"$nope$x" + tag, "foo", 2, "unsupported hash type"},
+		{"$argon2id$v=16$m=32,t=1,p=4" + tag, "foo", 2, "unsupported argon2 version"},
+		{"$argon2id$v=19$m=32,t=0,p=4" + tag, "foo", 2, "must not be 0"},
+		{"$argon2id$v=19$m=32,t=1,p=0" + tag, "foo", 2, "must not be 0"},
+		{"$argon2id$v=19$m=31,t=1,p=4" + tag, "foo", 2, "at least 8 KiB"},
+		{"$argon2id$v=19$m=32,t=1,p=260" + tag, "foo", 2, "invalid hash parameters"},
+		{"$argon2id$v=19$m=032,t=1,p=4" + tag, "foo", 2, "not in the format"},
+		{"$argon2id$v=19$m=32,t=1,p=4,data=x" + tag, "foo", 2, "not in the format"},
+		{"$argon2id$v=19$m=32,t=1,p=4$x" + tag, "foo", 2, "must not be 0"},
+		{"$argon2id$v=19$m=32,t=1,p=4$" + salt + "$rxWIgg", "foo", 2, "unsupported hash length"},
+		{"$argon2id$v=19$m=32,t=1,p=4$" + salt + "$", "foo", 2, "unsupported hash length"},
+		{"$scrypt$ln=4,r=1,p=1" + tag, "foo", 2, "unsupported scrypt block size"},
+		{"$scrypt$ln=0,r=8,p=1" + tag, "foo", 2, "power of two"},
+		{"$scrypt$ln=32,r=8,p=1" + tag, "foo", 2, "must not be 0"},
+		{"$pbkdf2-nope$i=1" + tag, "foo", 2, "unknown hash"},
+		{"$pbkdf2-sha256$i=0" + tag, "foo", 2, "must not be 0"},
+		{"$pbkdf2-sha256$i=-1" + tag, "foo", 2, "invalid hash parameters"},
+		{"$hmac-nope$pbkdf2-sha256$i=1" + tag, "--mac-key-file " + key + " foo", 2, "unknown mac"},
+		{"$kmac256$kmac256$pbkdf2-sha256$i=1" + tag, "--mac-key-file " + key + " foo", 2, "unsupported hash type"},
+		{"$kmac256$2a$04$x", "--mac-key-file " + key + " foo", 2, "unsupported hash type"},
+		{"$pbkdf2-sha256$i=1" + tag, "--mac-key-file " + key + " foo", 2, "without a mac key"},
+		{"$pbkdf2-sha256$i=1" + tag, "-t 1 foo", 2, "--time can't be used"},
+		{"$pbkdf2-sha256$i=1" + tag, "--mac kmac256 foo", 2, "--mac can't be used"},
+		{"$pbkdf2-sha256$i=1" + tag, "foo " + salt, 2, "at most a password"},
+		{bcrypted, bcryptPW, 0, "matches"},
+		{bcrypted, bcryptPW + "a", 1, "72 bytes"},
+		{bcrypted, "--mac-key-file " + key + " foo", 2, "bcrypt doesn't support"},
+		{"$2x" + bcrypted[3:], bcryptPW, 2, "invalid bcrypt hash"},
+		{"$2y" + bcrypted[3:], bcryptPW, 0, "matches"},
+		{"$2a$99" + bcrypted[6:], "foo", 1, "cost 99"},
+	} {
+		code, stdout, stderr := runStdin("", append([]string{"--verify", tc.hash}, strings.Fields(tc.args)...)...)
+		if code != tc.code || !strings.Contains(stdout+stderr, tc.want) {
+			t.Errorf("%q %s: exit code %d, want %d\nstdout %q\nstderr %q, want %q", tc.hash, tc.args, code, tc.code, stdout, stderr, tc.want)
+		}
+	}
+}
+
+// parseHash must never panic, and only accept what format prints.
+func FuzzParseHash(f *testing.F) {
+	for _, s := range []string{
+		"$argon2id$v=19$m=65536,t=3,p=4$" + salt + "$rxWIgg", "$scrypt$ln=17,r=8,p=1$" + salt + "$7xHhkg",
+		"$kmac256$pbkdf2-sha3-256$i=1000$" + salt + "$KDPPhA", "$", "$$$$", "$hmac-$",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if h, err := parseHash(s); err == nil && h.format() != s {
+			t.Errorf("%q parsed as %q", s, h.format())
+		}
+	})
+}
+
 func TestErrors(t *testing.T) {
 	key := writeKey(t, macKey)
 	short := writeKey(t, "Zm9v")
@@ -184,7 +322,7 @@ func TestErrors(t *testing.T) {
 		code int
 		want string
 	}{
-		{"", 2, "need a password"},
+		{"", 1, "password is empty"},
 		{"foo " + salt + " bar", 2, "got 3 arguments"},
 		{"--nope foo", 2, "unknown flag"},
 		{"--kd nope foo", 2, "unknown key derivation function"},
@@ -222,7 +360,7 @@ func TestErrors(t *testing.T) {
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run(strings.Fields(tc.args), &stdout, &stderr)
+			code := run(strings.Fields(tc.args), strings.NewReader(""), &stdout, &stderr)
 			if code != tc.code || !strings.Contains(stderr.String(), tc.want) || stdout.Len() != 0 {
 				t.Errorf("exit code %d, want %d\nstdout %q\nstderr %q, want %q", code, tc.code, stdout.String(), stderr.String(), tc.want)
 			}

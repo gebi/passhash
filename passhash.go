@@ -118,17 +118,19 @@ func usagef(format string, a ...any) error {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("passhash", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.SortFlags = false
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `usage: passhash [flags] [--] <password> [salt]
+		fmt.Fprint(stderr, `usage: passhash [flags] [--] [password [salt]]
+       passhash --verify <hash> [flags] [--] [password]
 
-Creates a password hash. The salt is base64 encoded, default is a random one.
+Creates or verifies a password hash. Without the password argument, it is read
+from the terminal or stdin. The salt is base64 encoded, default is a random one.
 
 Flags:
 `)
@@ -148,19 +150,18 @@ Hashes: %s
 `, strings.Join(slices.Sorted(maps.Keys(hashes)), " "))
 	}
 	var (
-		p                params
-		kd, mac, keyFile string
-		rawKeyFile       string
-		showVersion      bool
+		o           = options{fs: fs}
+		showVersion bool
 	)
-	fs.StringVar(&kd, "kd", "argon2id", "key derivation function: argon2id, argon2i, argon2d, scrypt, bcrypt or pbkdf2")
-	fs.Uint32VarP(&p.time, "time", "t", 0, "time cost: argon2 passes, pbkdf2 iterations, bcrypt cost (log2)")
-	fs.VarP((*kib)(&p.memory), "memory", "m", "memory cost in KiB or with suffix K, M or G (eg. 64M), a power of two for scrypt")
-	fs.Uint8VarP(&p.parallel, "parallel", "p", 0, "parallelism")
-	fs.StringVar(&p.hash, "hash", "", "hash function for pbkdf2")
-	fs.StringVar(&mac, "mac", "hmac-sha256", "keyed hash for the final step: hmac-<hash> or kmac256 (native SHA-3)")
-	fs.StringVar(&keyFile, "mac-key-file", "", "run the final keyed hash step with the base64 encoded key in this file")
-	fs.StringVar(&rawKeyFile, "mac-raw-key-file", "", "like --mac-key-file, but use the bytes of the file as key without decoding")
+	fs.StringVar(&o.kd, "kd", "argon2id", "key derivation function: argon2id, argon2i, argon2d, scrypt, bcrypt or pbkdf2")
+	fs.Uint32VarP(&o.p.time, "time", "t", 0, "time cost: argon2 passes, pbkdf2 iterations, bcrypt cost (log2)")
+	fs.VarP((*kib)(&o.p.memory), "memory", "m", "memory cost in KiB or with suffix K, M or G (eg. 64M), a power of two for scrypt")
+	fs.Uint8VarP(&o.p.parallel, "parallel", "p", 0, "parallelism")
+	fs.StringVar(&o.p.hash, "hash", "", "hash function for pbkdf2")
+	fs.StringVar(&o.mac, "mac", "hmac-sha256", "keyed hash for the final step: hmac-<hash> or kmac256 (native SHA-3)")
+	fs.StringVar(&o.keyFile, "mac-key-file", "", "run the final keyed hash step with the base64 encoded key in this file")
+	fs.StringVar(&o.rawKeyFile, "mac-raw-key-file", "", "like --mac-key-file, but use the bytes of the file as key without decoding")
+	fs.StringVar(&o.verify, "verify", "", "verify the password against this hash: exit code 0 if it matches, 1 if not")
 	fs.BoolVarP(&showVersion, "version", "V", false, "show the version")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -174,7 +175,7 @@ Hashes: %s
 		return 0
 	}
 
-	out, err := passhash(fs, kd, p, mac, keyFile, rawKeyFile)
+	out, err := passhash(o, stdin, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "passhash:", err)
 		if _, ok := errors.AsType[usageError](err); ok {
@@ -189,71 +190,126 @@ Hashes: %s
 	return 0
 }
 
-func passhash(fs *flag.FlagSet, kd string, p params, mac, keyFile, rawKeyFile string) (string, error) {
-	if fs.NArg() < 1 || fs.NArg() > 2 {
-		return "", usagef("need a password and optionally a salt, got %d arguments, see --help", fs.NArg())
+type options struct {
+	fs                  *flag.FlagSet
+	p                   params
+	kd, mac             string
+	keyFile, rawKeyFile string
+	verify              string
+}
+
+func (o options) useMAC() bool {
+	return o.fs.Changed("mac-key-file") || o.fs.Changed("mac-raw-key-file")
+}
+
+// finalStep returns the keyed hash to run on the derived key, which does
+// nothing if mac is empty.
+func (o options) finalStep(mac string) (func(dk []byte) []byte, error) {
+	if mac == "" {
+		return func(dk []byte) []byte { return dk }, nil
 	}
-	p, err := resolve(fs, kd, p)
+	fn, err := newMAC(mac)
+	if err != nil {
+		return nil, err
+	}
+	file, raw := o.keyFile, o.fs.Changed("mac-raw-key-file")
+	if raw {
+		file = o.rawKeyFile
+	}
+	key, err := readKey(file, raw)
+	if err != nil {
+		return nil, err
+	}
+	return func(dk []byte) []byte { return fn(key, dk) }, nil
+}
+
+// passhash returns the line to print.
+func passhash(o options, stdin io.Reader, stderr io.Writer) (string, error) {
+	fs := o.fs
+	if fs.Changed("mac-key-file") && fs.Changed("mac-raw-key-file") {
+		return "", usagef("give either --mac-key-file or --mac-raw-key-file, not both")
+	}
+	verifying := fs.Changed("verify")
+	// all checks come first, so that nobody types a password for nothing
+	readPW := func() ([]byte, error) {
+		if fs.NArg() > 0 {
+			return []byte(fs.Arg(0)), nil
+		}
+		return readPassword(stdin, stderr, !verifying)
+	}
+
+	if verifying {
+		if fs.NArg() > 1 {
+			return "", usagef("--verify needs at most a password, got %d arguments", fs.NArg())
+		}
+		for _, name := range []string{"kd", "time", "memory", "parallel", "hash", "mac"} {
+			if fs.Changed(name) {
+				return "", usagef("--%s can't be used with --verify, it is part of the hash", name)
+			}
+		}
+		return "password matches", verify(o, readPW)
+	}
+	return create(o, readPW)
+}
+
+func create(o options, readPW func() ([]byte, error)) (string, error) {
+	fs, kd := o.fs, o.kd
+	if fs.NArg() > 2 {
+		return "", usagef("need at most a password and a salt, got %d arguments", fs.NArg())
+	}
+	p, err := resolve(fs, kd, o.p)
 	if err != nil {
 		return "", err
 	}
-	rawKey := fs.Changed("mac-raw-key-file")
-	if rawKey && fs.Changed("mac-key-file") {
-		return "", usagef("give either --mac-key-file or --mac-raw-key-file, not both")
-	}
-	useMAC := rawKey || fs.Changed("mac-key-file")
-	if fs.Changed("mac") && !useMAC {
+	if fs.Changed("mac") && !o.useMAC() {
 		return "", usagef("--mac needs --mac-key-file or --mac-raw-key-file")
 	}
 
-	pw := []byte(fs.Arg(0))
 	if kd == "bcrypt" {
 		if fs.NArg() == 2 {
 			return "", usagef("bcrypt doesn't support a user provided salt")
 		}
 		// verifiers need the original bcrypt string, which a MAC destroys
-		if useMAC {
+		if o.useMAC() {
 			return "", usagef("bcrypt doesn't support the final keyed hash step")
+		}
+		pw, err := readPW()
+		if err != nil {
+			return "", err
 		}
 		out, err := bcrypt.GenerateFromPassword(pw, int(p.time))
 		return string(out), err
 	}
 
-	var macFn func(key, msg []byte) []byte
-	var macKey []byte
-	if useMAC {
-		if macFn, err = newMAC(mac); err != nil {
-			return "", err
-		}
-		if rawKey {
-			keyFile = rawKeyFile
-		}
-		if macKey, err = readKey(keyFile, rawKey); err != nil {
-			return "", err
-		}
+	h := parsedHash{kd: kd, p: p, salt: make([]byte, saltLen)}
+	if o.useMAC() {
+		h.mac = o.mac
 	}
-
-	salt := make([]byte, saltLen)
+	final, err := o.finalStep(h.mac)
+	if err != nil {
+		return "", err
+	}
 	if fs.NArg() == 2 {
-		if salt, err = decodeB64(fs.Arg(1)); err != nil {
+		if h.salt, err = decodeB64(fs.Arg(1)); err != nil {
 			return "", usagef("decoding salt: %w", err)
 		}
-		if len(salt) < minSaltLen {
-			return "", usagef("salt has %d bytes, need at least %d", len(salt), minSaltLen)
+		if len(h.salt) < minSaltLen {
+			return "", usagef("salt has %d bytes, need at least %d", len(h.salt), minSaltLen)
 		}
 	} else {
-		rand.Read(salt) // never returns an error
+		rand.Read(h.salt) // never returns an error
 	}
 
-	prefix, dk, err := derive(kd, p, pw, salt)
+	pw, err := readPW()
+	if err != nil {
+		return "", err
+	}
+	dk, err := derive(kd, p, pw, h.salt)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", kd, err)
 	}
-	if useMAC {
-		prefix = "$" + mac + prefix
-		dk = macFn(macKey, dk)
-	}
-	return prefix + "$" + encodeB64(salt) + "$" + encodeB64(dk), nil
+	h.dk = final(dk)
+	return h.format(), nil
 }
 
 // resolve fills in the defaults and rejects parameters the kdf doesn't support.
@@ -304,49 +360,66 @@ func resolve(fs *flag.FlagSet, kd string, p params) (params, error) {
 		p.parallel = def.parallel
 	}
 
+	return p, validate(kd, p)
+}
+
+// validate checks everything the libraries panic on or silently change.
+func validate(kd string, p params) error {
+	def := defaults[kd]
+	if (def.time != 0 && p.time == 0) || (def.memory != 0 && p.memory == 0) || (def.parallel != 0 && p.parallel == 0) {
+		return usagef("%s cost parameters must not be 0", kd)
+	}
 	switch kd {
 	case "argon2id", "argon2i", "argon2d":
 		// the library silently raises smaller values
 		if p.memory < 8*uint32(p.parallel) {
-			return p, usagef("argon2 needs at least 8 KiB memory per parallelism, got %d KiB for %d", p.memory, p.parallel)
+			return usagef("argon2 needs at least 8 KiB memory per parallelism, got %d KiB for %d", p.memory, p.parallel)
 		}
 	case "scrypt":
 		if p.memory < 2 || bits.OnesCount32(p.memory) != 1 {
-			return p, usagef("scrypt needs a power of two as memory, got %d KiB", p.memory)
+			return usagef("scrypt needs a power of two as memory, got %d KiB", p.memory)
+		}
+	case "pbkdf2":
+		if hashes[p.hash] == nil {
+			return usagef("unknown hash %q", p.hash)
 		}
 	case "bcrypt":
 		// the library silently replaces smaller values with its default
 		if p.time < uint32(bcrypt.MinCost) || p.time > uint32(bcrypt.MaxCost) {
-			return p, usagef("bcrypt time must be between %d and %d, got %d", bcrypt.MinCost, bcrypt.MaxCost, p.time)
+			return usagef("bcrypt time must be between %d and %d, got %d", bcrypt.MinCost, bcrypt.MaxCost, p.time)
 		}
 	}
-	return p, nil
+	return nil
 }
 
-// derive returns the PHC string up to the salt, and the derived key.
-func derive(kd string, p params, pw, salt []byte) (prefix string, dk []byte, err error) {
+// prefix returns the PHC string up to the salt.
+func prefix(kd string, p params) string {
 	switch kd {
-	case "argon2id", "argon2i", "argon2d":
-		prefix = fmt.Sprintf("$%s$v=%d$m=%d,t=%d,p=%d", kd, argon2.Version, p.memory, p.time, p.parallel)
-		switch kd {
-		case "argon2id":
-			dk = argon2.IDKey(pw, salt, p.time, p.memory, p.parallel, keyLen)
-		case "argon2i":
-			dk = argon2.Key(pw, salt, p.time, p.memory, p.parallel, keyLen)
-		case "argon2d":
-			dk = argon2dKey(pw, salt, p.time, p.memory, p.parallel, keyLen)
-		}
 	case "scrypt":
-		prefix = fmt.Sprintf("$scrypt$ln=%d,r=%d,p=%d", bits.TrailingZeros32(p.memory), scryptR, p.parallel)
-		dk, err = scrypt.Key(pw, salt, int(p.memory), scryptR, int(p.parallel), keyLen)
+		return fmt.Sprintf("$scrypt$ln=%d,r=%d,p=%d", bits.TrailingZeros32(p.memory), scryptR, p.parallel)
+	case "pbkdf2":
+		return fmt.Sprintf("$pbkdf2-%s$i=%d", p.hash, p.time)
+	default:
+		return fmt.Sprintf("$%s$v=%d$m=%d,t=%d,p=%d", kd, argon2.Version, p.memory, p.time, p.parallel)
+	}
+}
+
+func derive(kd string, p params, pw, salt []byte) ([]byte, error) {
+	switch kd {
+	case "argon2id":
+		return argon2.IDKey(pw, salt, p.time, p.memory, p.parallel, keyLen), nil
+	case "argon2i":
+		return argon2.Key(pw, salt, p.time, p.memory, p.parallel, keyLen), nil
+	case "argon2d":
+		return argon2dKey(pw, salt, p.time, p.memory, p.parallel, keyLen), nil
+	case "scrypt":
+		return scrypt.Key(pw, salt, int(p.memory), scryptR, int(p.parallel), keyLen)
 	case "pbkdf2":
 		h := hashes[p.hash]
-		prefix = fmt.Sprintf("$pbkdf2-%s$i=%d", p.hash, p.time)
-		dk, err = pbkdf2.Key(h, string(pw), salt, int(p.time), h().Size())
+		return pbkdf2.Key(h, string(pw), salt, int(p.time), h().Size())
 	default:
-		err = errors.New("not implemented")
+		return nil, errors.New("not implemented")
 	}
-	return prefix, dk, err
 }
 
 // PHC strings use standard base64 without padding.
