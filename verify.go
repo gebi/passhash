@@ -42,6 +42,7 @@ func parseHash(s string) (parsedHash, error) {
 
 	// Sscanf is lenient, comparing the result with the input below is not
 	var err error
+	decode := base64.RawStdEncoding.DecodeString
 	switch name {
 	case "argon2id", "argon2i", "argon2d":
 		h.kd = name
@@ -60,6 +61,12 @@ func parseHash(s string) (parsedHash, error) {
 			return h, usagef("unsupported scrypt block size r=%d, only %d is supported", r, scryptR)
 		}
 		h.p.memory = 1 << ln
+	case "y":
+		h.kd = "yescrypt"
+		decode = decodeCrypt64
+		if h.p.memory, err = parseYescryptMemory(fields[0]); err != nil {
+			return h, err
+		}
 	default:
 		if h.p.hash, ok = strings.CutPrefix(name, "pbkdf2-"); !ok {
 			return h, usagef("unsupported hash type %q", name)
@@ -72,8 +79,8 @@ func parseHash(s string) (parsedHash, error) {
 	}
 	if len(fields) >= 2 {
 		var saltErr, dkErr error
-		h.salt, saltErr = base64.RawStdEncoding.DecodeString(fields[len(fields)-2])
-		h.dk, dkErr = base64.RawStdEncoding.DecodeString(fields[len(fields)-1])
+		h.salt, saltErr = decode(fields[len(fields)-2])
+		h.dk, dkErr = decode(fields[len(fields)-1])
 		if err := errors.Join(saltErr, dkErr); err != nil {
 			return h, usagef("invalid hash: %w", err)
 		}
@@ -92,7 +99,11 @@ func (h parsedHash) format() string {
 	if h.mac != "" {
 		mac = "$" + h.mac
 	}
-	return mac + prefix(h.kd, h.p) + "$" + encodeB64(h.salt) + "$" + encodeB64(h.dk)
+	encode := encodeB64
+	if h.kd == "yescrypt" {
+		encode = encodeCrypt64
+	}
+	return mac + prefix(h.kd, h.p) + "$" + encode(h.salt) + "$" + encode(h.dk)
 }
 
 // verify returns errMismatch if the password is wrong.

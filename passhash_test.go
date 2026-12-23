@@ -37,7 +37,8 @@ func runOK(t *testing.T, args ...string) string {
 	return strings.TrimSuffix(stdout.String(), "\n")
 }
 
-// The expected hashes are generated with openssl kdf and openssl mac.
+// The expected hashes are generated with openssl kdf, openssl mac and, for
+// yescrypt, crypt(3) of libxcrypt.
 func TestHashes(t *testing.T) {
 	key := writeKey(t, macKey+"\n")
 	const argon = "$argon2id$v=19$m=65536,t=3,p=4$" + salt + "$"
@@ -46,6 +47,11 @@ func TestHashes(t *testing.T) {
 		{"--kd argon2i", "$argon2i$v=19$m=65536,t=3,p=4$" + salt + "$uju2wtyEwvSElxXzj4SGcqUuwX93mUkNtMnAV+Ysyfs"},
 		{"--kd argon2d", "$argon2d$v=19$m=65536,t=3,p=4$" + salt + "$lgQJn0nLKBZnWm5luYGmmKHTwdOXiRm+ZFmG0H72YS0"},
 		{"--kd scrypt", "$scrypt$ln=17,r=8,p=1$" + salt + "$7xHhkvqhFfRrLITET8BaUtxZ8dm1Psec+X6Qz4QL+hU"},
+		{"--kd yescrypt", "$y$jBT$k2XAnEHBqQ1Ct2aMXFKNa/$p9KQkLEq2vYoqR8tvQLOCeY.Z2SbDFhNigAoTKiZO/C"},
+		{"--kd yescrypt -m 1M", "$y$j75$k2XAnEHBqQ1Ct2aMXFKNa/$OED0XwcsVdywjVMeHnCn8MIGnrweUgNQJxa3bb4NCAD"},
+		{"--kd yescrypt -m 2M", "$y$j85$k2XAnEHBqQ1Ct2aMXFKNa/$5KAaWZiQQxlcp8TT0atndUPUXNaCRYbWC0XjGFrEcDC"},
+		{"--kd yescrypt -m 4M", "$y$j7T$k2XAnEHBqQ1Ct2aMXFKNa/$So7G5hcx46CItUHqPcf8T4tS26Qng.eh2QJ/EPj5d59"},
+		{"--kd yescrypt --mac kmac256 --mac-key-file " + key, "$kmac256$y$jBT$k2XAnEHBqQ1Ct2aMXFKNa/$oGuKXLUwf5i1uQ2oFaET2zZNnVfNZr4Y3ZSRj8JmgPEVTYKjrOsT24kHN0PAuKfYliSnxQKGlg6IVChlWtl7n1"},
 		{"--kd pbkdf2", "$pbkdf2-sha256$i=600000$" + salt + "$JsPnLONI2NEBMnm03i/aiWGTKeHw55iYrYmIZrpHo1o"},
 		{"--kd pbkdf2 --hash sha512", "$pbkdf2-sha512$i=220000$" + salt + "$UyyIOZavixlHiZ1urddbxIMJbFQkiZYkN4CVLvSDzscwLpE+Ek864fpPOBDFWRra1m1lcvBgsEIULnVOWksWlw"},
 		{"--kd pbkdf2 --hash sha1", "$pbkdf2-sha1$i=1400000$" + salt + "$WvYuAstfGhdS2hXP5dpCQscMFTk"},
@@ -212,7 +218,8 @@ func TestVerify(t *testing.T) {
 	otherKey := writeKey(t, "x"+macKey[1:])
 	for _, args := range []string{
 		"-m 32 -t 1", "--kd argon2i -m 32", "--kd argon2d -m 32", "--kd scrypt -m 16 -p 2",
-		"--kd bcrypt -t 4", "--kd pbkdf2 -t 5", "--kd pbkdf2 -t 5 --hash sha3-512",
+		"--kd bcrypt -t 4", "--kd pbkdf2 -t 5", "--kd yescrypt -m 1M",
+		"--kd yescrypt -m 1M --mac blake2b-512 --mac-key-file " + key, "--kd pbkdf2 -t 5 --hash sha3-512",
 		"-m 32 --mac blake2b-512 --mac-key-file " + key,
 		"-m 32 --mac kmac256 --mac-key-file " + key, "--kd scrypt -m 16 --mac hmac-sha3-256 --mac-key-file " + key,
 	} {
@@ -276,6 +283,13 @@ func TestVerifyErrors(t *testing.T) {
 		{"$scrypt$ln=4,r=1,p=1" + tag, "foo", 2, "unsupported scrypt block size"},
 		{"$scrypt$ln=0,r=8,p=1" + tag, "foo", 2, "power of two"},
 		{"$scrypt$ln=32,r=8,p=1" + tag, "foo", 2, "must not be 0"},
+		{"$y$jBU$k2XAnEHBqQ1Ct2aMXFKNa/$p9KQ", "foo", 2, "unsupported yescrypt parameters"},
+		{"$y$", "foo", 2, "unsupported yescrypt parameters"},
+		{"$y$j75", "foo", 2, "not in the format"},
+		{"$y$j75$k2XAnEHBqQ1Ct2aMXFKNa/", "foo", 2, "not in the format"},
+		{"$y$j75$k2XAnEHBqQ1Ct2aMXFKNa/$p9KQ", "foo", 2, "unsupported hash length"},
+		{"$y$j75$k2XAnEHBqQ1Ct2aMXFKNaz$p9KQ", "foo", 2, "not in the format"},
+		{"$y$j75$k2XA+EHBqQ1Ct2aMXFKNa/$p9KQ", "foo", 2, "illegal character"},
 		{"$pbkdf2-nope$i=1" + tag, "foo", 2, "unknown hash"},
 		{"$pbkdf2-sha256$i=0" + tag, "foo", 2, "must not be 0"},
 		{"$pbkdf2-sha256$i=-1" + tag, "foo", 2, "invalid hash parameters"},
@@ -304,7 +318,7 @@ func TestVerifyErrors(t *testing.T) {
 func FuzzParseHash(f *testing.F) {
 	for _, s := range []string{
 		"$argon2id$v=19$m=65536,t=3,p=4$" + salt + "$rxWIgg", "$scrypt$ln=17,r=8,p=1$" + salt + "$7xHhkg",
-		"$kmac256$pbkdf2-sha3-256$i=1000$" + salt + "$KDPPhA", "$", "$$$$", "$hmac-$",
+		"$kmac256$pbkdf2-sha3-256$i=1000$" + salt + "$KDPPhA", "$", "$$$$", "$hmac-$", "$y$jBT$k2XAnEHBqQ1Ct2aMXFKNa/$p9KQkL",
 	} {
 		f.Add(s)
 	}
@@ -355,6 +369,12 @@ func TestErrors(t *testing.T) {
 		{"--kd scrypt -t 1 foo", 2, "scrypt doesn't support --time"},
 		{"--kd scrypt -m 1000 foo", 2, "power of two"},
 		{"--kd scrypt -m 1 foo", 2, "power of two"},
+		{"--kd yescrypt -t 1 foo", 2, "yescrypt doesn't support --time"},
+		{"--kd yescrypt -p 1 foo", 2, "yescrypt doesn't support --parallel"},
+		{"--kd yescrypt -m 512K foo", 2, "between 1M and 1G"},
+		{"--kd yescrypt -m 2G foo", 2, "between 1M and 1G"},
+		{"--kd yescrypt -m 3M foo", 2, "between 1M and 1G"},
+		{"--kd yescrypt foo " + strings.Repeat("A", 88), 2, "at most 64"},
 		{"--kd bcrypt -t 3 foo", 2, "between 4 and 31"},
 		{"--kd bcrypt -t 32 foo", 2, "between 4 and 31"},
 		{"--kd bcrypt -m 1 foo", 2, "bcrypt doesn't support --memory"},

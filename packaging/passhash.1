@@ -1,6 +1,6 @@
 .TH PASSHASH 1 "December 2026" "passhash" "User Commands"
 .SH NAME
-passhash \- create and verify password hashes with argon2, scrypt, bcrypt or pbkdf2
+passhash \- create and verify password hashes with argon2, scrypt, yescrypt, bcrypt or pbkdf2
 .SH SYNOPSIS
 .B passhash
 .RI [ flags ]
@@ -28,8 +28,8 @@ process list while passhash runs.
 .SH OPTIONS
 .TP
 .BR \-\-kd " \fIname\fR"
-Key derivation function: argon2id (default), argon2i, argon2d, scrypt, bcrypt or
-pbkdf2. argon2d is not resistant against side channel attacks.
+Key derivation function: argon2id (default), argon2i, argon2d, scrypt, yescrypt,
+bcrypt or pbkdf2. argon2d is not resistant against side channel attacks.
 .TP
 .BR \-t ", " \-\-time " \fIN\fR"
 Time cost: passes for argon2 (default 3), iterations for pbkdf2 (default 600000
@@ -37,8 +37,8 @@ for sha256, 220000 for sha512, 1400000 for sha1, required for all others), log2
 of the rounds for bcrypt (default 14).
 .TP
 .BR \-m ", " \-\-memory " \fIsize\fR"
-Memory cost for argon2 (default 64M) and scrypt (default 128M, must be a power of
-two), in KiB or with the suffix K, M or G (powers of 1024).
+Memory cost for argon2 (default 64M), scrypt (default 128M, must be a power of two)
+and yescrypt (default 64M, must be a power of two between 1M and 1G), in KiB or with the suffix K, M or G (powers of 1024).
 .TP
 .BR \-p ", " \-\-parallel " \fIN\fR"
 Parallelism for argon2 (default 4) and scrypt (default 1).

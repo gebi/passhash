@@ -1,4 +1,5 @@
-// passhash creates password hashes with argon2, scrypt, bcrypt or pbkdf2.
+// passhash creates and verifies password hashes with argon2, scrypt, yescrypt,
+// bcrypt or pbkdf2.
 package main
 
 import (
@@ -76,8 +77,10 @@ var defaults = map[string]params{
 	"argon2d":  {time: 3, memory: 64 * 1024, parallel: 4},
 	// OWASP
 	"scrypt": {memory: 128 * 1024, parallel: 1},
-	"bcrypt": {time: 14},
-	"pbkdf2": {time: pbkdf2Time["sha256"], hash: "sha256"},
+	// the same memory as argon2, four times the default of libxcrypt
+	"yescrypt": {memory: 64 * 1024},
+	"bcrypt":   {time: 14},
+	"pbkdf2":   {time: pbkdf2Time["sha256"], hash: "sha256"},
 }
 
 // kib is a flag value in KiB that accepts the binary suffixes K, M and G.
@@ -140,6 +143,7 @@ Defaults per key derivation function (- is not supported):
   kd                         time     memory  parallel  hash
   argon2id, argon2i, argon2d 3        64M     4         -
   scrypt                     -        128M    1         -
+  yescrypt                   -        64M     -         -
   bcrypt                     14       -       -         -
   pbkdf2                     600000   -       -         sha256
                              220000   -       -         sha512
@@ -153,9 +157,9 @@ Hashes: %s
 		o           = options{fs: fs}
 		showVersion bool
 	)
-	fs.StringVar(&o.kd, "kd", "argon2id", "key derivation function: argon2id, argon2i, argon2d, scrypt, bcrypt or pbkdf2")
+	fs.StringVar(&o.kd, "kd", "argon2id", "key derivation function: argon2id, argon2i, argon2d, scrypt, yescrypt, bcrypt or pbkdf2")
 	fs.Uint32VarP(&o.p.time, "time", "t", 0, "time cost: argon2 passes, pbkdf2 iterations, bcrypt cost (log2)")
-	fs.VarP((*kib)(&o.p.memory), "memory", "m", "memory cost in KiB or with suffix K, M or G (eg. 64M), a power of two for scrypt")
+	fs.VarP((*kib)(&o.p.memory), "memory", "m", "memory cost in KiB or with suffix K, M or G (eg. 64M), a power of two for scrypt and yescrypt")
 	fs.Uint8VarP(&o.p.parallel, "parallel", "p", 0, "parallelism")
 	fs.StringVar(&o.p.hash, "hash", "", "hash function for pbkdf2")
 	fs.StringVar(&o.mac, "mac", "hmac-sha256", "keyed hash for the final step: hmac-<hash>, kmac256 (native SHA-3) or blake2b-512")
@@ -292,6 +296,9 @@ func create(o options, readPW func() ([]byte, error)) (string, error) {
 		if len(h.salt) < minSaltLen {
 			return "", usagef("salt has %d bytes, need at least %d", len(h.salt), minSaltLen)
 		}
+		if kd == "yescrypt" && len(h.salt) > yescryptMaxSaltLen {
+			return "", usagef("salt has %d bytes, yescrypt supports at most %d", len(h.salt), yescryptMaxSaltLen)
+		}
 	} else {
 		rand.Read(h.salt) // never returns an error
 	}
@@ -375,6 +382,10 @@ func validate(kd string, p params) error {
 		if p.memory < 2 || bits.OnesCount32(p.memory) != 1 {
 			return usagef("scrypt needs a power of two as memory, got %d KiB", p.memory)
 		}
+	case "yescrypt":
+		if p.memory < yescryptMinMemory || p.memory > yescryptMaxMemory || bits.OnesCount32(p.memory) != 1 {
+			return usagef("yescrypt needs a power of two between 1M and 1G as memory, got %d KiB", p.memory)
+		}
 	case "pbkdf2":
 		if hashes[p.hash] == nil {
 			return usagef("unknown hash %q", p.hash)
@@ -393,6 +404,8 @@ func prefix(kd string, p params) string {
 	switch kd {
 	case "scrypt":
 		return fmt.Sprintf("$scrypt$ln=%d,r=%d,p=%d", bits.TrailingZeros32(p.memory), scryptR, p.parallel)
+	case "yescrypt":
+		return yescryptPrefix(p.memory)
 	case "pbkdf2":
 		return fmt.Sprintf("$pbkdf2-%s$i=%d", p.hash, p.time)
 	default:
@@ -410,6 +423,8 @@ func derive(kd string, p params, pw, salt []byte) ([]byte, error) {
 		return argon2dKey(pw, salt, p.time, p.memory, p.parallel, keyLen), nil
 	case "scrypt":
 		return scrypt.Key(pw, salt, int(p.memory), scryptR, int(p.parallel), keyLen)
+	case "yescrypt":
+		return yescryptKey(pw, salt, p.memory)
 	case "pbkdf2":
 		h := hashes[p.hash]
 		return pbkdf2.Key(h, string(pw), salt, int(p.time), h().Size())

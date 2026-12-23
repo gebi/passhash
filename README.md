@@ -1,5 +1,5 @@
 # passhash
-Creates and verifies password hashes with argon2, scrypt, bcrypt or pbkdf2. The output
+Creates and verifies password hashes with argon2, scrypt, yescrypt, bcrypt or pbkdf2. The output
 contains all parameters needed to verify it.
 
 ```sh
@@ -61,17 +61,20 @@ chosen function doesn't support (`-`) is an error.
 |---|---|---|---|---|
 | `argon2id` (default), `argon2i`, `argon2d` | 3 passes | 64M | 4 | - |
 | `scrypt` (r=8) | - | 128M (N=2^17) | 1 | - |
+| `yescrypt` | - | 64M | - | - |
 | `bcrypt` | 14 (log2) | - | - | - |
 | `pbkdf2` | 600000 iterations | - | - | `sha256` |
 
 `--memory` is in KiB, or takes the suffix `K`, `M` or `G` (powers of 1024): `64M` is
 the same as `65536`. The output always contains KiB.
 
-The defaults follow [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html#section-4)
+The defaults, except for `yescrypt`, follow [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html#section-4)
 and the [OWASP recommendations](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
 and can be raised in any release: set the options explicitly if you depend on them.
 
 * `argon2d` is not resistant against side channel attacks, prefer `argon2id`.
+* `scrypt` and `yescrypt` need a power of two as memory, `yescrypt` between `1M` and `1G`.
+* `yescrypt` defaults to the same memory as argon2, libxcrypt uses `16M`. The hashes work in `/etc/shadow` on systems that use libxcrypt.
 * `bcrypt` generates its own salt and supports passwords up to 72 bytes.
 * `pbkdf2` defaults to 220000 iterations for `sha512` and 1400000 for `sha1`; all
   other hashes need an explicit `--time`.
@@ -95,9 +98,11 @@ secret key need the same `--mac-key-file` or `--mac-raw-key-file`.
 $argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>
 $scrypt$ln=17,r=8,p=1$<salt>$<hash>
 $pbkdf2-sha256$i=600000$<salt>$<hash>
+$y$jBT$<salt>$<hash>
 $2a$14$<bcrypt salt and hash>
 ```
-Salt and hash are standard base64 without padding, bcrypt uses its own encoding.
+Salt and hash are standard base64 without padding. yescrypt uses the base64 variant of
+crypt(3) for both, also for the output of the keyed hash below, and bcrypt its own.
 
 ## Protecting the hashes with a secret key
 With `--mac-key-file` the hash is replaced by a keyed hash (MAC) of it. Without the
