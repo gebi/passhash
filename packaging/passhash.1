@@ -27,9 +27,9 @@ Time cost: passes for argon2 (default 3), iterations for pbkdf2 (default 600000
 for sha256, 220000 for sha512, 1400000 for sha1, required for all others), log2
 of the rounds for bcrypt (default 14).
 .TP
-.BR \-m ", " \-\-memory " \fIKiB\fR"
-Memory cost for argon2 (default 65536) and scrypt (default 131072, must be a
-power of two).
+.BR \-m ", " \-\-memory " \fIsize\fR"
+Memory cost for argon2 (default 64M) and scrypt (default 128M, must be a power of
+two), in KiB or with the suffix K, M or G (powers of 1024).
 .TP
 .BR \-p ", " \-\-parallel " \fIN\fR"
 Parallelism for argon2 (default 4) and scrypt (default 1).
@@ -62,7 +62,7 @@ Show the help message, including the list of hash functions.
 .SH EXAMPLES
 .nf
 $ passhash foo
-$ passhash \-\-kd scrypt \-m 262144 foo
+$ passhash \-\-kd scrypt \-m 256M foo
 $ passhash \-\-mac kmac256 \-\-mac\-key\-file key foo
 .fi
 .SH SEE ALSO

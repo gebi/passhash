@@ -15,9 +15,11 @@ import (
 	"hash"
 	"io"
 	"maps"
+	"math"
 	"math/bits"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	flag "github.com/spf13/pflag"
@@ -78,6 +80,36 @@ var defaults = map[string]params{
 	"pbkdf2": {time: pbkdf2Time["sha256"], hash: "sha256"},
 }
 
+// kib is a flag value in KiB that accepts the binary suffixes K, M and G.
+type kib uint32
+
+func (k *kib) String() string { return strconv.FormatUint(uint64(*k), 10) }
+func (k *kib) Type() string   { return "size" }
+
+func (k *kib) Set(s string) error {
+	num, factor := s, uint64(1)
+	if s != "" {
+		switch num = s[:len(s)-1]; s[len(s)-1] {
+		case 'k', 'K':
+		case 'm', 'M':
+			factor = 1 << 10
+		case 'g', 'G':
+			factor = 1 << 20
+		default:
+			num = s
+		}
+	}
+	n, err := strconv.ParseUint(num, 10, 32)
+	if err != nil {
+		return errors.New("need a number of KiB, optionally with suffix K, M or G")
+	}
+	if n *= factor; n > math.MaxUint32 {
+		return errors.New("size is too large")
+	}
+	*k = kib(n)
+	return nil
+}
+
 // usageError marks errors caused by invalid arguments.
 type usageError struct{ error }
 
@@ -104,8 +136,8 @@ Flags:
 		fmt.Fprintf(stderr, `
 Defaults per key derivation function (- is not supported):
   kd                         time     memory  parallel  hash
-  argon2id, argon2i, argon2d 3        65536   4         -
-  scrypt                     -        131072  1         -
+  argon2id, argon2i, argon2d 3        64M     4         -
+  scrypt                     -        128M    1         -
   bcrypt                     14       -       -         -
   pbkdf2                     600000   -       -         sha256
                              220000   -       -         sha512
@@ -123,7 +155,7 @@ Hashes: %s
 	)
 	fs.StringVar(&kd, "kd", "argon2id", "key derivation function: argon2id, argon2i, argon2d, scrypt, bcrypt or pbkdf2")
 	fs.Uint32VarP(&p.time, "time", "t", 0, "time cost: argon2 passes, pbkdf2 iterations, bcrypt cost (log2)")
-	fs.Uint32VarP(&p.memory, "memory", "m", 0, "memory cost in KiB, a power of two for scrypt")
+	fs.VarP((*kib)(&p.memory), "memory", "m", "memory cost in KiB or with suffix K, M or G (eg. 64M), a power of two for scrypt")
 	fs.Uint8VarP(&p.parallel, "parallel", "p", 0, "parallelism")
 	fs.StringVar(&p.hash, "hash", "", "hash function for pbkdf2")
 	fs.StringVar(&mac, "mac", "hmac-sha256", "keyed hash for the final step: hmac-<hash> or kmac256 (native SHA-3)")
@@ -280,7 +312,7 @@ func resolve(fs *flag.FlagSet, kd string, p params) (params, error) {
 		}
 	case "scrypt":
 		if p.memory < 2 || bits.OnesCount32(p.memory) != 1 {
-			return p, usagef("scrypt needs a power of two as memory, got %d", p.memory)
+			return p, usagef("scrypt needs a power of two as memory, got %d KiB", p.memory)
 		}
 	case "bcrypt":
 		// the library silently replaces smaller values with its default

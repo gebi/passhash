@@ -150,6 +150,31 @@ func TestKMAC256Vector(t *testing.T) {
 	}
 }
 
+func TestMemorySuffix(t *testing.T) {
+	for in, want := range map[string]kib{
+		"0": 0, "1": 1, "65536": 65536, "64k": 64, "64K": 64, "64m": 65536, "64M": 65536,
+		"2g": 2 << 20, "2G": 2 << 20, "4095G": 4095 << 20, "4294967295": 1<<32 - 1,
+	} {
+		var got kib
+		if err := got.Set(in); err != nil || got != want {
+			t.Errorf("%q: got %d, %v, want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"", "M", "-1", "-1M", "+1M", "1.5G", "64 M", " 64M", "64MB", "64KK", "64T", "0x10",
+		"4096G", "4194304M", "4294967296", "18446744073709551615G", "18446744073709551617",
+	} {
+		got := kib(7)
+		if err := got.Set(in); err == nil || got != 7 {
+			t.Errorf("%q: got %d, want an error", in, got)
+		}
+	}
+	args := []string{"-t", "1", "foo", salt, "-m"}
+	if a, b := runOK(t, append(args, "1M")...), runOK(t, append(args, "1024")...); a != b {
+		t.Errorf("1M: %s\n1024: %s", a, b)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	key := writeKey(t, macKey)
 	short := writeKey(t, "Zm9v")
@@ -165,6 +190,8 @@ func TestErrors(t *testing.T) {
 		{"--kd nope foo", 2, "unknown key derivation function"},
 		{"-t 0 foo", 2, "--time must not be"},
 		{"-p 256 foo", 2, "invalid argument"},
+		{"-m 64MB foo", 2, "suffix K, M or G"},
+		{"-m 0M foo", 2, "--memory must not be"},
 		{"-m 31 foo", 2, "at least 8 KiB"},
 		{"--hash sha256 foo", 2, "argon2id doesn't support --hash"},
 		{"--kd scrypt -t 1 foo", 2, "scrypt doesn't support --time"},

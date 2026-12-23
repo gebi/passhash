@@ -47,12 +47,15 @@ starts with `-`. The password is visible in the process list while passhash runs
 The cost options are the same for all key derivation functions. An option the
 chosen function doesn't support (`-`) is an error.
 
-| `--kd` | `-t`, `--time` | `-m`, `--memory` (KiB) | `-p`, `--parallel` | `--hash` |
+| `--kd` | `-t`, `--time` | `-m`, `--memory` | `-p`, `--parallel` | `--hash` |
 |---|---|---|---|---|
-| `argon2id` (default), `argon2i`, `argon2d` | 3 passes | 65536 | 4 | - |
-| `scrypt` (r=8) | - | 131072 (N=2^17) | 1 | - |
+| `argon2id` (default), `argon2i`, `argon2d` | 3 passes | 64M | 4 | - |
+| `scrypt` (r=8) | - | 128M (N=2^17) | 1 | - |
 | `bcrypt` | 14 (log2) | - | - | - |
 | `pbkdf2` | 600000 iterations | - | - | `sha256` |
+
+`--memory` is in KiB, or takes the suffix `K`, `M` or `G` (powers of 1024): `64M` is
+the same as `65536`. The output always contains KiB.
 
 The defaults follow [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html#section-4)
 and the [OWASP recommendations](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
