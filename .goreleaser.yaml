@@ -8,6 +8,7 @@ before:
   hooks:
     # debian wants man pages compressed
     - sh -c "gzip -9n -c packaging/passhash.1 > packaging/passhash.1.gz"
+    - sh -c "packaging/third-party-notices.sh > packaging/THIRD_PARTY_NOTICES.txt"
 
 builds:
   - env:
@@ -33,6 +34,8 @@ archives:
     files:
       - LICENSE
       - README.md
+      - src: packaging/THIRD_PARTY_NOTICES.txt
+        strip_parent: true
 
 nfpms:
   - package_name: passhash
@@ -51,6 +54,10 @@ nfpms:
     contents:
       - src: packaging/copyright
         dst: /usr/share/doc/passhash/copyright
+        file_info:
+          mode: 0644
+      - src: packaging/THIRD_PARTY_NOTICES.txt
+        dst: /usr/share/doc/passhash/THIRD_PARTY_NOTICES.txt
         file_info:
           mode: 0644
       - src: packaging/passhash.1.gz

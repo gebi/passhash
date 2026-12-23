@@ -1,3 +1,4 @@
 /passhash
 /dist/
 /packaging/*.gz
+/packaging/THIRD_PARTY_NOTICES.txt

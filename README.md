@@ -162,3 +162,9 @@ $ go test ./...
 3. review and publish the draft release
 
 To build the release artifacts locally: `goreleaser release --snapshot --clean`
+
+## License:
+Copyright 2012 Michael Gebetsroither
+
+Licensed under the [Apache License, Version 2.0](LICENSE). The licenses of the
+libraries compiled into the binaries are in `THIRD_PARTY_NOTICES.txt` of each release.
