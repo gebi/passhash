@@ -34,7 +34,7 @@ func parseHash(s string) (parsedHash, error) {
 		// "$argon2id" in double quotes is an empty shell variable
 		return h, usagef("invalid hash: it must start with $, put it in single quotes")
 	}
-	if name, r, _ := strings.Cut(rest, "$"); name == "kmac256" || strings.HasPrefix(name, "hmac-") {
+	if name, r, _ := strings.Cut(rest, "$"); isMAC(name) {
 		h.mac, rest = name, r
 	}
 	name, rest, _ := strings.Cut(rest, "$")

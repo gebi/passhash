@@ -58,7 +58,7 @@ as key without decoding, including a trailing newline.
 .TP
 .BR \-\-mac " \fIname\fR"
 Keyed hash to use with the key: hmac\-sha256 (default), hmac\- with any
-other hash function, or kmac256.
+other hash function, kmac256, or blake2b\-512 (keys up to 64 bytes).
 .TP
 .BR \-\-verify " \fIhash\fR"
 Verify the password against

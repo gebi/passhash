@@ -55,6 +55,7 @@ func TestHashes(t *testing.T) {
 		{"--mac hmac-sha3-256 --mac-key-file " + key, "$hmac-sha3-256" + argon + "8Awo7A2bwYieLAgpobDzg1jBqGRd+kAmLO/Hd4rRi3k"},
 		{"--mac hmac-sha3-512 --mac-key-file " + key, "$hmac-sha3-512" + argon + "mEGPKmvoqfXRYvZfkeN3Aqv8M0zVvkbkDFe5ipbDBwJhIl+I2wDztcHxmQGjnTPAqEpd2jdF1TG/6IxzlPRecw"},
 		{"--mac kmac256 --mac-key-file " + key, "$kmac256" + argon + "RAe5lZM0Kd0ExwMH5Fre/wD6Xb/pJZvGA7gD/qwPtgT24OMunVu4y34OtdyR9L5UrvQbBwpQVoKw8EOE+8JG1A"},
+		{"--mac blake2b-512 --mac-key-file " + key, "$blake2b-512" + argon + "lxsfqfx7ICXtqDrMR9vUX2E0ai9llQirZEJrENthORxlifnRsGSZvxSPMjrpaaRzHNtWRf//8sulmXKJQDXmuQ"},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			if got := runOK(t, append(strings.Fields(tc.args), "foo", salt)...); got != tc.want {
@@ -212,6 +213,7 @@ func TestVerify(t *testing.T) {
 	for _, args := range []string{
 		"-m 32 -t 1", "--kd argon2i -m 32", "--kd argon2d -m 32", "--kd scrypt -m 16 -p 2",
 		"--kd bcrypt -t 4", "--kd pbkdf2 -t 5", "--kd pbkdf2 -t 5 --hash sha3-512",
+		"-m 32 --mac blake2b-512 --mac-key-file " + key,
 		"-m 32 --mac kmac256 --mac-key-file " + key, "--kd scrypt -m 16 --mac hmac-sha3-256 --mac-key-file " + key,
 	} {
 		t.Run(args, func(t *testing.T) {
@@ -313,9 +315,27 @@ func FuzzParseHash(f *testing.F) {
 	})
 }
 
+// blake2b keyed known answer test from the reference implementation, empty input.
+func TestBLAKE2bVector(t *testing.T) {
+	key := make([]byte, 64)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	mac, err := newMAC("blake2b-512", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "10ebb67700b1868efb4417987acf4690ae9d972fb7a590c2f02871799aaa4786b5e996e8f0f4eb981fc214b005f42d2ff4233499391653df7aefcbc13fc51568"
+	if got := hex.EncodeToString(mac(nil)); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	key := writeKey(t, macKey)
 	short := writeKey(t, "Zm9v")
+	raw64 := writeKey(t, strings.Repeat("k", 64))
+	raw65 := writeKey(t, strings.Repeat("k", 65))
 	invalid := writeKey(t, "secret!key")
 	for _, tc := range []struct {
 		args string
@@ -352,6 +372,8 @@ func TestErrors(t *testing.T) {
 		{"foo Zm9v", 2, "salt has 3 bytes"},
 		{"--mac kmac256 foo", 2, "--mac needs --mac-key-file"},
 		{"--mac hmac-nope --mac-key-file " + key + " foo", 2, "unknown mac"},
+		{"--mac blake2b-512 --mac-raw-key-file " + raw65 + " foo", 2, "up to 64 bytes"},
+		{"--mac blake2b-512 --mac-raw-key-file " + raw64 + " -m 1 foo", 2, "at least 8 KiB"},
 		{"--mac sha256 --mac-key-file " + key + " foo", 2, "unknown mac"},
 		{"--mac-key-file= foo", 1, "reading mac key"},
 		{"--mac-key-file " + key + ".missing foo", 1, "reading mac key"},

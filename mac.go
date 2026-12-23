@@ -8,20 +8,39 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"golang.org/x/crypto/blake2b"
 )
 
 // minKeyLen keeps the key itself from being brute forced
 const minKeyLen = 16
 
-func newMAC(name string) (func(key, msg []byte) []byte, error) {
-	if name == "kmac256" {
-		return kmac256, nil
+func isMAC(name string) bool {
+	return name == "kmac256" || name == "blake2b-512" || strings.HasPrefix(name, "hmac-")
+}
+
+func newMAC(name string, key []byte) (func(msg []byte) []byte, error) {
+	switch name {
+	case "kmac256":
+		return func(msg []byte) []byte { return kmac256(key, msg) }, nil
+	case "blake2b-512":
+		if len(key) > blake2b.Size {
+			return nil, usagef("%s supports keys up to %d bytes, got %d", name, blake2b.Size, len(key))
+		}
+		return func(msg []byte) []byte {
+			h, err := blake2b.New512(key)
+			if err != nil {
+				panic(err) // only fails for the key length checked above
+			}
+			h.Write(msg)
+			return h.Sum(nil)
+		}, nil
 	}
 	if hname, ok := strings.CutPrefix(name, "hmac-"); ok && hashes[hname] != nil {
-		return func(key, msg []byte) []byte {
-			m := hmac.New(hashes[hname], key)
-			m.Write(msg)
-			return m.Sum(nil)
+		return func(msg []byte) []byte {
+			h := hmac.New(hashes[hname], key)
+			h.Write(msg)
+			return h.Sum(nil)
 		}, nil
 	}
 	return nil, usagef("unknown mac %q", name)

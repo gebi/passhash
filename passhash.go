@@ -158,7 +158,7 @@ Hashes: %s
 	fs.VarP((*kib)(&o.p.memory), "memory", "m", "memory cost in KiB or with suffix K, M or G (eg. 64M), a power of two for scrypt")
 	fs.Uint8VarP(&o.p.parallel, "parallel", "p", 0, "parallelism")
 	fs.StringVar(&o.p.hash, "hash", "", "hash function for pbkdf2")
-	fs.StringVar(&o.mac, "mac", "hmac-sha256", "keyed hash for the final step: hmac-<hash> or kmac256 (native SHA-3)")
+	fs.StringVar(&o.mac, "mac", "hmac-sha256", "keyed hash for the final step: hmac-<hash>, kmac256 (native SHA-3) or blake2b-512")
 	fs.StringVar(&o.keyFile, "mac-key-file", "", "run the final keyed hash step with the base64 encoded key in this file")
 	fs.StringVar(&o.rawKeyFile, "mac-raw-key-file", "", "like --mac-key-file, but use the bytes of the file as key without decoding")
 	fs.StringVar(&o.verify, "verify", "", "verify the password against this hash: exit code 0 if it matches, 1 if not")
@@ -208,10 +208,6 @@ func (o options) finalStep(mac string) (func(dk []byte) []byte, error) {
 	if mac == "" {
 		return func(dk []byte) []byte { return dk }, nil
 	}
-	fn, err := newMAC(mac)
-	if err != nil {
-		return nil, err
-	}
 	file, raw := o.keyFile, o.fs.Changed("mac-raw-key-file")
 	if raw {
 		file = o.rawKeyFile
@@ -220,7 +216,7 @@ func (o options) finalStep(mac string) (func(dk []byte) []byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return func(dk []byte) []byte { return fn(key, dk) }, nil
+	return newMAC(mac, key)
 }
 
 // passhash returns the line to print.

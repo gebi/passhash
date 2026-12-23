@@ -121,6 +121,7 @@ The key must have at least 16 bytes.
 |---|---|
 | `hmac-<hash>` | HMAC with any of the hashes above, default `hmac-sha256` |
 | `kmac256` | the native keyed mode of SHA-3 ([NIST SP 800-185](https://doi.org/10.6028/NIST.SP.800-185)), 512 bit output |
+| `blake2b-512` | the native keyed mode of BLAKE2b ([RFC 7693](https://www.rfc-editor.org/rfc/rfc7693.html)), keys up to 64 bytes |
 
 `--verify` supports these hashes too. To verify in your own code, compute the hash with the stored parameters and salt, then
 `MAC(key, hash)` over the raw hash bytes, and compare in constant time.

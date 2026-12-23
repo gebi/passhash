@@ -41,7 +41,7 @@ nfpms:
     description: |-
       create and verify password hashes with argon2, scrypt, bcrypt or pbkdf2
       Prints self-describing hashes with safe default parameters, optionally
-      protected with a secret key (HMAC or KMAC256).
+      protected with a secret key (HMAC, KMAC256 or BLAKE2b).
     homepage: https://github.com/gebi/passhash
     license: Apache-2.0
     section: utils
