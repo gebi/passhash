@@ -1,0 +1,87 @@
+.TH PASSHASH 1 "December 2026" "passhash" "User Commands"
+.SH NAME
+passhash \- create and verify password hashes with argon2, scrypt, yescrypt, bcrypt or pbkdf2
+.SH SYNOPSIS
+.B passhash
+.RI [ flags ]
+.RB [ \-\- ]
+.RI [ "password " [ salt ]]
+.br
+.B passhash \-\-verify
+.I hash
+.RI [ flags ]
+.RB [ \-\- ]
+.RI [ password ]
+.SH DESCRIPTION
+.B passhash
+prints a hash of
+.I password
+that contains all parameters needed to verify it.
+.I salt
+is base64 encoded and at least 8 bytes long; by default 16 random bytes are used.
+.PP
+Without the
+.I password
+argument, passhash asks for it on a terminal, or else reads it from standard input
+and removes one trailing newline. The argument is visible to other users in the
+process list while passhash runs.
+.SH OPTIONS
+.TP
+.BR \-\-kd " \fIname\fR"
+Key derivation function: argon2id (default), argon2i, argon2d, scrypt, yescrypt,
+bcrypt or pbkdf2. argon2d is not resistant against side channel attacks.
+.TP
+.BR \-t ", " \-\-time " \fIN\fR"
+Time cost: passes for argon2 (default 3), iterations for pbkdf2 (default 600000
+for sha256, 220000 for sha512, 1400000 for sha1, required for all others), log2
+of the rounds for bcrypt (default 14).
+.TP
+.BR \-m ", " \-\-memory " \fIsize\fR"
+Memory cost for argon2 (default 64M), scrypt (default 128M, must be a power of two)
+and yescrypt (default 16M, must be a power of two between 1M and 1G), in KiB or with the suffix K, M or G (powers of 1024).
+.TP
+.BR \-p ", " \-\-parallel " \fIN\fR"
+Parallelism for argon2 (default 4) and scrypt (default 1).
+.TP
+.BR \-\-hash " \fIname\fR"
+Hash function for pbkdf2 (default sha256).
+.TP
+.BR \-\-mac\-key\-file " \fIfile\fR"
+Replace the hash with a keyed hash of it, using the base64 encoded key in
+.IR file .
+The key must have at least 16 bytes. Not supported for bcrypt.
+.TP
+.BR \-\-mac\-raw\-key\-file " \fIfile\fR"
+Like \-\-mac\-key\-file, but use the bytes of
+.I file
+as key without decoding, including a trailing newline.
+.TP
+.BR \-\-mac " \fIname\fR"
+Keyed hash to use with the key: hmac\-sha256 (default), hmac\- with any
+other hash function, kmac256, blake2b\-512 (keys up to 64
+bytes), or ascon\-mac (Ascon\-Mac v1.3, keys of exactly 16 bytes).
+.TP
+.BR \-\-verify " \fIhash\fR"
+Verify the password against
+.IR hash ,
+which must be in the format printed by passhash. Hashes made with a key also need
+\-\-mac\-key\-file or \-\-mac\-raw\-key\-file.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.TP
+.BR \-h ", " \-\-help
+Show the help message, including the list of hash functions.
+.SH EXIT STATUS
+0 on success, 1 if the password doesn't match or on errors while hashing, reading
+the password or key, or writing the output, 2 on invalid arguments or hashes.
+.SH EXAMPLES
+.nf
+$ passhash
+$ pass show example | passhash
+$ passhash \-\-verify '$argon2id$v=19$...'
+$ passhash \-\-kd scrypt \-m 256M
+$ passhash \-\-mac kmac256 \-\-mac\-key\-file key
+.fi
+.SH SEE ALSO
+https://github.com/gebi/passhash
