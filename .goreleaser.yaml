@@ -45,7 +45,7 @@ nfpms:
       create and verify password hashes
       Supports argon2, scrypt, yescrypt, bcrypt and pbkdf2.
       Prints self-describing hashes with safe default parameters, optionally
-      protected with a secret key (HMAC, KMAC256 or BLAKE2b).
+      protected with a secret key (HMAC, KMAC256, BLAKE2b or Ascon-Mac).
     homepage: https://github.com/gebi/passhash
     license: Apache-2.0
     section: utils

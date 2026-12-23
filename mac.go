@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	asconmac "github.com/gebi/ascon-mac-go"
 	"golang.org/x/crypto/blake2b"
 )
 
@@ -16,13 +17,24 @@ import (
 const minKeyLen = 16
 
 func isMAC(name string) bool {
-	return name == "kmac256" || name == "blake2b-512" || strings.HasPrefix(name, "hmac-")
+	return name == "kmac256" || name == "blake2b-512" || name == "ascon-mac" || strings.HasPrefix(name, "hmac-")
 }
 
 func newMAC(name string, key []byte) (func(msg []byte) []byte, error) {
 	switch name {
 	case "kmac256":
 		return func(msg []byte) []byte { return kmac256(key, msg) }, nil
+	case "ascon-mac":
+		if len(key) != asconmac.KeySize {
+			return nil, usagef("%s needs a key of exactly %d bytes, got %d", name, asconmac.KeySize, len(key))
+		}
+		return func(msg []byte) []byte {
+			tag, err := asconmac.Sum(key, msg)
+			if err != nil {
+				panic(err) // only fails for the key length checked above
+			}
+			return tag
+		}, nil
 	case "blake2b-512":
 		if len(key) > blake2b.Size {
 			return nil, usagef("%s supports keys up to %d bytes, got %d", name, blake2b.Size, len(key))

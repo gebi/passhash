@@ -17,6 +17,8 @@ const (
 	salt = "MDEyMzQ1Njc4OWFiY2RlZg" // 0123456789abcdef
 	// 00 01 .. 1f
 	macKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	// 00 01 .. 0f
+	macKey16 = "AAECAwQFBgcICQoLDA0ODw=="
 )
 
 func writeKey(t *testing.T, content string) string {
@@ -38,9 +40,10 @@ func runOK(t *testing.T, args ...string) string {
 }
 
 // The expected hashes are generated with openssl kdf, openssl mac and, for
-// yescrypt, crypt(3) of libxcrypt.
+// yescrypt and ascon-mac, crypt(3) of libxcrypt and the ascon-c reference code.
 func TestHashes(t *testing.T) {
 	key := writeKey(t, macKey+"\n")
+	key16 := writeKey(t, macKey16)
 	const argon = "$argon2id$v=19$m=65536,t=3,p=4$" + salt + "$"
 	for _, tc := range []struct{ args, want string }{
 		{"", argon + "rxWIgpGamqXL9K8cEu3+20clewzbBsfikVG5NNdZebU"},
@@ -62,6 +65,7 @@ func TestHashes(t *testing.T) {
 		{"--mac hmac-sha3-256 --mac-key-file " + key, "$hmac-sha3-256" + argon + "8Awo7A2bwYieLAgpobDzg1jBqGRd+kAmLO/Hd4rRi3k"},
 		{"--mac hmac-sha3-512 --mac-key-file " + key, "$hmac-sha3-512" + argon + "mEGPKmvoqfXRYvZfkeN3Aqv8M0zVvkbkDFe5ipbDBwJhIl+I2wDztcHxmQGjnTPAqEpd2jdF1TG/6IxzlPRecw"},
 		{"--mac kmac256 --mac-key-file " + key, "$kmac256" + argon + "RAe5lZM0Kd0ExwMH5Fre/wD6Xb/pJZvGA7gD/qwPtgT24OMunVu4y34OtdyR9L5UrvQbBwpQVoKw8EOE+8JG1A"},
+		{"--mac ascon-mac --mac-key-file " + key16, "$ascon-mac" + argon + "j4eiVp7PnvH6gC+LxkLcLw"},
 		{"--mac blake2b-512 --mac-key-file " + key, "$blake2b-512" + argon + "lxsfqfx7ICXtqDrMR9vUX2E0ai9llQirZEJrENthORxlifnRsGSZvxSPMjrpaaRzHNtWRf//8sulmXKJQDXmuQ"},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
@@ -212,6 +216,18 @@ func TestPasswordFromStdin(t *testing.T) {
 	}
 	_, out, _ := runStdin("foo\n", "-t", "1", "-m", "32")
 	runOK(t, "--verify", strings.TrimSpace(out), "foo")
+}
+
+func TestVerifyAscon(t *testing.T) {
+	key := writeKey(t, macKey16)
+	other := writeKey(t, "x"+macKey16[1:])
+	hash := runOK(t, "-m", "32", "--mac", "ascon-mac", "--mac-key-file", key, "foo")
+	runOK(t, "--verify", hash, "--mac-key-file", key, "foo")
+	for _, args := range [][]string{{key, "bar"}, {other, "foo"}} {
+		if code, _, stderr := runStdin("", "--verify", hash, "--mac-key-file", args[0], args[1]); code != 1 || !strings.Contains(stderr, "doesn't match") {
+			t.Errorf("%v: exit code %d, stderr %q", args, code, stderr)
+		}
+	}
 }
 
 func TestVerify(t *testing.T) {
@@ -393,6 +409,7 @@ func TestErrors(t *testing.T) {
 		{"foo Zm9v", 2, "salt has 3 bytes"},
 		{"--mac kmac256 foo", 2, "--mac needs --mac-key-file"},
 		{"--mac hmac-nope --mac-key-file " + key + " foo", 2, "unknown mac"},
+		{"--mac ascon-mac --mac-key-file " + key + " foo", 2, "exactly 16 bytes"},
 		{"--mac blake2b-512 --mac-raw-key-file " + raw65 + " foo", 2, "up to 64 bytes"},
 		{"--mac blake2b-512 --mac-raw-key-file " + raw64 + " -m 1 foo", 2, "at least 8 KiB"},
 		{"--mac sha256 --mac-key-file " + key + " foo", 2, "unknown mac"},

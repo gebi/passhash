@@ -1,3 +1,5 @@
+github.com/gebi/ascon-mac-go v0.0.0-20261223014348-5c3281ab5e59 h1:n+zpFVNEsqtLY5x8SKMggqC3SL6UtsY1g4yI+lx3D+Q=
+github.com/gebi/ascon-mac-go v0.0.0-20261223014348-5c3281ab5e59/go.mod h1:H4GHSHSmD9s6mKja67PObcisNyN/58+sSchDS69YMk8=
 github.com/openwall/yescrypt-go v1.0.0 h1:jsGk48zkFvtUjGVOhYPGh+CS595JmTRcKnpggK2AON4=
 github.com/openwall/yescrypt-go v1.0.0/go.mod h1:e6CWtFizUEOUttaOjeVMiv1lJaJie3mfOtLJ9CCD6sA=
 github.com/spf13/pflag v1.1.0 h1:6W6MbVUrnMb8PEhjkqwsVLY7ryuzRfFHF4mQd7L94ag=

@@ -127,6 +127,7 @@ The key must have at least 16 bytes.
 | `hmac-<hash>` | HMAC with any of the hashes above, default `hmac-sha256` |
 | `kmac256` | the native keyed mode of SHA-3 ([NIST SP 800-185](https://doi.org/10.6028/NIST.SP.800-185)), 512 bit output |
 | `blake2b-512` | the native keyed mode of BLAKE2b ([RFC 7693](https://www.rfc-editor.org/rfc/rfc7693.html)), keys up to 64 bytes |
+| `ascon-mac` | [Ascon-Mac](https://github.com/ascon/ascon-c) v1.3, 128 bit output, the key must have exactly 16 bytes (`openssl rand -base64 16`) |
 
 `--verify` supports these hashes too. To verify in your own code, compute the hash with the stored parameters and salt, then
 `MAC(key, hash)` over the raw hash bytes, and compare in constant time.
@@ -134,6 +135,8 @@ The key must have at least 16 bytes.
 * Keep the key out of the database and its backups.
 * Losing the key makes all hashes useless, and it can't be changed without the
   passwords.
+* `ascon-mac` is not standardized yet. It follows v1.3 of the authors' reference code, see
+  [ascon-mac-go](https://github.com/gebi/ascon-mac-go) for the difference to the paper.
 * `bcrypt` is not supported: its verifiers need the original bcrypt string.
 
 ## Hashes from older versions
