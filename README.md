@@ -1,54 +1,134 @@
-passhash
-========
+# passhash
+Creates password hashes with argon2, scrypt, bcrypt or pbkdf2. The output
+contains all parameters needed to verify it.
 
-Create Secure Password Hashes with different algorithms.
+```sh
+$ passhash foo
+$argon2id$v=19$m=65536,t=3,p=4$MDEyMzQ1Njc4OWFiY2RlZg$rxWIgpGamqXL9K8cEu3+20clewzbBsfikVG5NNdZebU
+```
 
-I/O format is base64 conforming to RFC 4648 (also known as url safe base64 encoding).
-If no salt is provided a cryptographically strong pseudo-random generator is used to generate
-the salt through crypto/rand.Read (which uses either /dev/urandom on Unix like systems or
-CryptGenRandom API on Windows).
+## Installation:
+use either of those options
 
-Supported Key Derivation Functions with Default Parameters:
+### Release binaries:
+Binaries for Linux, macOS and Windows (amd64 and arm64) are available on the
+[releases page](https://github.com/gebi/passhash/releases).
 
-    *scrypt* default (CPU/memory cost parameter 1<<14))
-    bcrypt           (cost value = 14)
-    pbkdf2           (sha256 with 50000 rounds)
+### Debian package:
+Download the `.deb` for your architecture from the
+[releases page](https://github.com/gebi/passhash/releases) and install it:
+```sh
+$ sudo dpkg -i passhash_*_linux_amd64.deb
+```
+### mise:
+```sh
+$ mise use -g github:gebi/passhash
+```
+### Go:
+```sh
+$ go install github.com/gebi/passhash@latest
+```
 
-Supported Algorithms (pbkdf2):
+### Verifying a release
+Every release artifact has a signed build provenance attestation: it proves the
+file was built by this repository's release workflow from the tagged commit.
+```sh
+$ gh attestation verify passhash_1.0.0_linux_amd64.tar.gz -R gebi/passhash
+```
 
-    sha1, sha256, sha224, sha384, sha512
-    md4, md5
+## Usage:
+```
+passhash [flags] [--] <password> [salt]
+```
+The salt is base64 encoded (standard or url safe alphabet) and at least 8 bytes
+long; by default 16 random bytes are used. Use `--` if the password or salt
+starts with `-`. The password is visible in the process list while passhash runs.
 
-Synopsis
---------
+The cost options are the same for all key derivation functions. An option the
+chosen function doesn't support (`-`) is an error.
 
-    Usage:
-      passhash [OPTIONS] <password> [salt]
+| `--kd` | `-t`, `--time` | `-m`, `--memory` (KiB) | `-p`, `--parallel` | `--hash` |
+|---|---|---|---|---|
+| `argon2id` (default), `argon2i`, `argon2d` | 3 passes | 65536 | 4 | - |
+| `scrypt` (r=8) | - | 131072 (N=2^17) | 1 | - |
+| `bcrypt` | 14 (log2) | - | - | - |
+| `pbkdf2` | 600000 iterations | - | - | `sha256` |
 
-    Help Options:
-      -h, --help    Show this help message
+The defaults follow [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html#section-4)
+and the [OWASP recommendations](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
+and can be raised in any release: set the options explicitly if you depend on them.
 
-    Application Options:
-      -r, --rounds  Number of rounds (50000)
-          --hash    Hash to use (sha256)
-          --kd      Key derivation function (scrypt)
-      -c, --cost    Cost parameter to key derivation functions (14)
+* `argon2d` is not resistant against side channel attacks, prefer `argon2id`.
+* `bcrypt` generates its own salt and supports passwords up to 72 bytes.
+* `pbkdf2` defaults to 220000 iterations for `sha512` and 1400000 for `sha1`; all
+  other hashes need an explicit `--time`.
 
-Examples
---------
+Hashes: `sha224` `sha256` `sha384` `sha512` `sha3-224` `sha3-256` `sha3-384`
+`sha3-512`, and for compatibility `sha1` `md5` `md4`.
 
-Create scrypt hash with random generated salt
+## Output format:
+```
+$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>
+$scrypt$ln=17,r=8,p=1$<salt>$<hash>
+$pbkdf2-sha256$i=600000$<salt>$<hash>
+$2a$14$<bcrypt salt and hash>
+```
+Salt and hash are standard base64 without padding, bcrypt uses its own encoding.
 
-    % passhash foo
-    CD41CIOQwUI9edSLfTrzLZMbPzcsw0wKURumS-AotvE=$Yg52dwMlJh2yuKoYAaBKEskDNtv961hRxWeW6AMXrnQ=
+## Protecting the hashes with a secret key
+With `--mac-key-file` the hash is replaced by a keyed hash (MAC) of it. Without the
+key, passwords can't be guessed from a leaked database. The step is one-way: even
+with the key, the original hashes can't be recovered from the database, but
+guessing passwords becomes possible again.
+```sh
+$ (umask 077; openssl rand -base64 32 > key)
+$ passhash --mac kmac256 --mac-key-file key foo
+$kmac256$argon2id$v=19$m=65536,t=3,p=4$<salt>$<mac>
+```
+`--mac-raw-key-file` uses the bytes of the file as key without base64 decoding.
+Every byte counts, including a trailing newline:
+```sh
+$ (umask 077; openssl rand 32 > key.raw)
+$ passhash --mac-raw-key-file key.raw foo
+```
+The key must have at least 16 bytes.
 
-Create default pbkdf2 hash
+| `--mac` | |
+|---|---|
+| `hmac-<hash>` | HMAC with any of the hashes above, default `hmac-sha256` |
+| `kmac256` | the native keyed mode of SHA-3 ([NIST SP 800-185](https://doi.org/10.6028/NIST.SP.800-185)), 512 bit output |
 
-    % passhash --kd pbkdf2 foo
-    4NWdtaXy9ck3vT-yQiOQ2nkRKJWbUQWZFq9CHBf44DA=$8s5ucFdFBMEubBwIzaYLssqqRUO4Tag2MRqg-q8V-HY=
+To verify a password, compute the hash with the stored parameters and salt, then
+`MAC(key, hash)` over the raw hash bytes, and compare in constant time.
 
-Create pbkdf2 hash with user provided salt
+* Keep the key out of the database and its backups.
+* Losing the key makes all hashes useless, and it can't be changed without the
+  passwords.
+* `bcrypt` is not supported: its verifiers need the original bcrypt string.
 
-    % passhash -r 10000 --hash sha1 --kd pbkdf2 foo SMI22KXjdX_s6vzNIUuZIBl7BaA=
-    SMI22KXjdX_s6vzNIUuZIBl7BaA=$izW_dQvHLt8pCoud04kjlqc47gM=
+## Hashes from older versions
+Versions before 1.0 printed `salt$hash` in url safe base64, without the parameters.
+The same hash bytes come from:
 
+| old | new |
+|---|---|
+| default, `--kd scrypt` | `--kd scrypt -m 16384` |
+| `--kd scrypt -c N` | `--kd scrypt -m 2^N` |
+| `--kd pbkdf2` | `--kd pbkdf2 -t 50000` |
+| `--hmacenc KEY` | `--mac hmac-<hash> --mac-key-file FILE`, with the `--hash` used (scrypt: `sha256`) |
+
+For bcrypt, the part after the `$` is the base64 encoded bcrypt string: decode it to
+get a normal bcrypt hash. The part before is unused.
+
+## Development:
+```sh
+$ go test ./...
+```
+
+### Release:
+1. tag and push: `git tag -a v1.2.3 -m v1.2.3 && git push origin v1.2.3`
+2. the release workflow builds binaries, debian packages and checksums with
+   GoReleaser, attests them and creates a draft release on GitHub
+3. review and publish the draft release
+
+To build the release artifacts locally: `goreleaser release --snapshot --clean`

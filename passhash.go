@@ -1,193 +1,329 @@
-/*passhash is a command line utility to generate secure password hashes with scrypt bcrypt pbkdf3 md5 sha1 sha256 sha512
-
-I/O format is base64 conforming to RFC 4648 (also known as url safe base64 encoding).
-If no salt is provided a cryptographically strong pseudo-random generator is used to generate
-the salt through crypto/rand.Read (which uses either /dev/urandom on Unix like systems or
-CryptGenRandom API on Windows).
-
-Supported Key Derivation Functions with Default Parameters:
-
-    *scrypt* default (CPU/memory cost parameter 1<<14))
-    bcrypt           (cost value = 14)
-    pbkdf2           (sha256 with 50000 rounds)
-    argon2           (FIXME)
-
-Supported Algorithms (pbkdf2):
-
-    sha1, sha256, sha224, sha384, sha512
-    sha3-224, sha3-256, sha3-384, sha3-512
-    md4, md5
-*/
+// passhash creates password hashes with argon2, scrypt, bcrypt or pbkdf2.
 package main
 
 import (
-	"crypto/rand"
-	"fmt"
-	"hash"
-	"log"
-	"os"
-
-	flags "github.com/jessevdk/go-flags"
-
-	// hash
-	"crypto/hmac"
 	"crypto/md5"
+	"crypto/pbkdf2"
+	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"maps"
+	"math/bits"
+	"os"
+	"slices"
+	"strings"
 
-	"golang.org/x/crypto/md4"
-	"golang.org/x/crypto/sha3"
-
-	// key derivation function
+	flag "github.com/spf13/pflag"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/crypto/pbkdf2"
+	"golang.org/x/crypto/md4"
 	"golang.org/x/crypto/scrypt"
-
-	// output encoding
-	"encoding/base64"
 )
 
-var (
-	str2hash = map[string](func() hash.Hash){
-		"md4":      md4.New,
-		"md5":      md5.New,
-		"sha1":     sha1.New,
-		"sha224":   sha256.New224,
-		"sha256":   sha256.New,
-		"sha384":   sha512.New384,
-		"sha512":   sha512.New,
-		"sha3-224": sha3.New224,
-		"sha3-256": sha3.New256,
-		"sha3-384": sha3.New384,
-		"sha3-512": sha3.New512,
-	}
+var version = "dev"
+
+const (
+	keyLen     = 32
+	saltLen    = 16
+	minSaltLen = 8
+	// With r=8 a scrypt block is 1 KiB, so N equals the memory in KiB
+	scryptR = 8
 )
+
+var hashes = map[string]func() hash.Hash{
+	"md4":      md4.New,
+	"md5":      md5.New,
+	"sha1":     sha1.New,
+	"sha224":   sha256.New224,
+	"sha256":   sha256.New,
+	"sha384":   sha512.New384,
+	"sha512":   sha512.New,
+	"sha3-224": func() hash.Hash { return sha3.New224() },
+	"sha3-256": func() hash.Hash { return sha3.New256() },
+	"sha3-384": func() hash.Hash { return sha3.New384() },
+	"sha3-512": func() hash.Hash { return sha3.New512() },
+}
+
+// pbkdf2Time are the OWASP recommendations, other hashes have none.
+var pbkdf2Time = map[string]uint32{
+	"sha1":   1_400_000,
+	"sha256": 600_000,
+	"sha512": 220_000,
+}
+
+// params are the generic cost parameters; a zero value doesn't apply to the kdf.
+type params struct {
+	time     uint32
+	memory   uint32 // KiB
+	parallel uint8
+	hash     string
+}
+
+// defaults also define which parameters a kdf supports: the non-zero ones.
+var defaults = map[string]params{
+	// second recommended option of RFC 9106
+	"argon2id": {time: 3, memory: 64 * 1024, parallel: 4},
+	"argon2i":  {time: 3, memory: 64 * 1024, parallel: 4},
+	"argon2d":  {time: 3, memory: 64 * 1024, parallel: 4},
+	// OWASP
+	"scrypt": {memory: 128 * 1024, parallel: 1},
+	"bcrypt": {time: 14},
+	"pbkdf2": {time: pbkdf2Time["sha256"], hash: "sha256"},
+}
+
+// usageError marks errors caused by invalid arguments.
+type usageError struct{ error }
+
+func usagef(format string, a ...any) error {
+	return usageError{fmt.Errorf(format, a...)}
+}
 
 func main() {
-	var opts struct {
-		Rounds   int    `short:"r" long:"rounds" default:"50000" description:"Number of rounds"`
-		Hashname string `long:"hash" default:"sha256" description:"Hash to use"`
-		Kdname   string `long:"kd" description:"Key derivation function"`
-		Cost     int    `short:"c" long:"cost" default:"14" description:"Cost parameter to key derivation functions"`
-		Hmacenc  string `long:"hmacenc" default:"" description:"Base64 encoded password for final hmac encryption step"`
-		Sha3enc  string `long:"sha3enc" default:"" description:"Base64 encoded password for final sha3 encryption step"`
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("passhash", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.SortFlags = false
+	fs.Usage = func() {
+		fmt.Fprint(stderr, `usage: passhash [flags] [--] <password> [salt]
+
+Creates a password hash. The salt is base64 encoded, default is a random one.
+
+Flags:
+`)
+		fs.PrintDefaults()
+		fmt.Fprintf(stderr, `
+Defaults per key derivation function (- is not supported):
+  kd                         time     memory  parallel  hash
+  argon2id, argon2i, argon2d 3        65536   4         -
+  scrypt                     -        131072  1         -
+  bcrypt                     14       -       -         -
+  pbkdf2                     600000   -       -         sha256
+                             220000   -       -         sha512
+                             1400000  -       -         sha1
+                             required -       -         all others
+
+Hashes: %s
+`, strings.Join(slices.Sorted(maps.Keys(hashes)), " "))
 	}
-	opts.Rounds = 50000
-	opts.Hashname = "sha256"
-	opts.Kdname = "scrypt"
-	opts.Cost = 14
-	parser := flags.NewParser(&opts, flags.Default)
-	parser.Usage = "[OPTIONS] <password> [salt]"
-	parser.Usage += "\n\nSupported:\n"
-	parser.Usage += "   KDF:\tscrpyt bcrypt pbkdf2 argon2\n"
-	parser.Usage += "  HASH:\t"
-	for i := range str2hash {
-		parser.Usage += i + " "
+	var (
+		p                params
+		kd, mac, keyFile string
+		rawKeyFile       string
+		showVersion      bool
+	)
+	fs.StringVar(&kd, "kd", "argon2id", "key derivation function: argon2id, argon2i, argon2d, scrypt, bcrypt or pbkdf2")
+	fs.Uint32VarP(&p.time, "time", "t", 0, "time cost: argon2 passes, pbkdf2 iterations, bcrypt cost (log2)")
+	fs.Uint32VarP(&p.memory, "memory", "m", 0, "memory cost in KiB, a power of two for scrypt")
+	fs.Uint8VarP(&p.parallel, "parallel", "p", 0, "parallelism")
+	fs.StringVar(&p.hash, "hash", "", "hash function for pbkdf2")
+	fs.StringVar(&mac, "mac", "hmac-sha256", "keyed hash for the final step: hmac-<hash> or kmac256 (native SHA-3)")
+	fs.StringVar(&keyFile, "mac-key-file", "", "run the final keyed hash step with the base64 encoded key in this file")
+	fs.StringVar(&rawKeyFile, "mac-raw-key-file", "", "like --mac-key-file, but use the bytes of the file as key without decoding")
+	fs.BoolVarP(&showVersion, "version", "V", false, "show the version")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintln(stderr, "passhash:", err)
+		return 2
 	}
-	args, err := parser.Parse()
-	if err != nil {
-		os.Exit(1)
-	}
-	if len(args) == 0 {
-		log.Fatal("Error: ", "Parameter password missing")
+	if showVersion {
+		fmt.Fprintln(stdout, "passhash", version)
+		return 0
 	}
 
-	if opts.Kdname == "bcrypt" && opts.Hmacenc != "" {
-		log.Fatal("Error: bcrypt hash output can not be encrypted")
+	out, err := passhash(fs, kd, p, mac, keyFile, rawKeyFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "passhash:", err)
+		if _, ok := errors.AsType[usageError](err); ok {
+			return 2
+		}
+		return 1
 	}
-	if opts.Kdname == "scrypt" {
-		opts.Hashname = "sha256"
+	if _, err := fmt.Fprintln(stdout, out); err != nil {
+		fmt.Fprintln(stderr, "passhash:", err)
+		return 1
 	}
-	if opts.Hmacenc != "" && opts.Sha3enc != "" {
-		log.Fatal("Error: you can not encrypt in the last step with both hmac and sha3, choose one")
+	return 0
+}
+
+func passhash(fs *flag.FlagSet, kd string, p params, mac, keyFile, rawKeyFile string) (string, error) {
+	if fs.NArg() < 1 || fs.NArg() > 2 {
+		return "", usagef("need a password and optionally a salt, got %d arguments, see --help", fs.NArg())
 	}
-	var hmacencBin []byte
-	if opts.Hmacenc != "" {
-		hmacencBin, err = base64.URLEncoding.DecodeString(opts.Hmacenc)
-		if err != nil {
-			log.Fatal("Unable to decode hmac encryption password: ", err)
+	p, err := resolve(fs, kd, p)
+	if err != nil {
+		return "", err
+	}
+	rawKey := fs.Changed("mac-raw-key-file")
+	if rawKey && fs.Changed("mac-key-file") {
+		return "", usagef("give either --mac-key-file or --mac-raw-key-file, not both")
+	}
+	useMAC := rawKey || fs.Changed("mac-key-file")
+	if fs.Changed("mac") && !useMAC {
+		return "", usagef("--mac needs --mac-key-file or --mac-raw-key-file")
+	}
+
+	pw := []byte(fs.Arg(0))
+	if kd == "bcrypt" {
+		if fs.NArg() == 2 {
+			return "", usagef("bcrypt doesn't support a user provided salt")
+		}
+		// verifiers need the original bcrypt string, which a MAC destroys
+		if useMAC {
+			return "", usagef("bcrypt doesn't support the final keyed hash step")
+		}
+		out, err := bcrypt.GenerateFromPassword(pw, int(p.time))
+		return string(out), err
+	}
+
+	var macFn func(key, msg []byte) []byte
+	var macKey []byte
+	if useMAC {
+		if macFn, err = newMAC(mac); err != nil {
+			return "", err
+		}
+		if rawKey {
+			keyFile = rawKeyFile
+		}
+		if macKey, err = readKey(keyFile, rawKey); err != nil {
+			return "", err
 		}
 	}
-	var sha3encBin []byte
-	if opts.Sha3enc != "" {
-		sha3encBin, err = base64.URLEncoding.DecodeString(opts.Sha3enc)
-		if err != nil {
-			log.Fatal("Unable to decode sha3 encryption password: ", err)
+
+	salt := make([]byte, saltLen)
+	if fs.NArg() == 2 {
+		if salt, err = decodeB64(fs.Arg(1)); err != nil {
+			return "", usagef("decoding salt: %w", err)
 		}
-	}
-	//println(opts.Rounds); println(opts.Hashname); println(opts.Kdname); println(opts.Cost)
-	h, hashAvailable := str2hash[opts.Hashname]
-	if !hashAvailable {
-		log.Fatal("Error: ", "Unknown hash given: ", opts.Hashname)
-	}
-	hashlength := h().Size()
-	salt := make([]byte, hashlength)
-	pw := []byte(args[0])
-	if len(args) == 2 {
-		if opts.Kdname == "bcrypt" {
-			log.Fatal("Error: ", "Salt not supported for bcrypt")
-		}
-		salt, err = base64.URLEncoding.DecodeString(args[1])
-		if err != nil {
-			log.Fatal("Error: ", "Could not base64 decode salt: ", err)
-		}
-		if len(salt) != hashlength {
-			log.Fatalf("Error: Salt not required size: %d needing %d bytes", len(salt), hashlength)
+		if len(salt) < minSaltLen {
+			return "", usagef("salt has %d bytes, need at least %d", len(salt), minSaltLen)
 		}
 	} else {
-		n, err := rand.Read(salt)
-		if n != len(salt) || err != nil {
-			log.Fatal("Error: ", "Could not generate salt: ", err)
+		rand.Read(salt) // never returns an error
+	}
+
+	prefix, dk, err := derive(kd, p, pw, salt)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", kd, err)
+	}
+	if useMAC {
+		prefix = "$" + mac + prefix
+		dk = macFn(macKey, dk)
+	}
+	return prefix + "$" + encodeB64(salt) + "$" + encodeB64(dk), nil
+}
+
+// resolve fills in the defaults and rejects parameters the kdf doesn't support.
+func resolve(fs *flag.FlagSet, kd string, p params) (params, error) {
+	def, ok := defaults[kd]
+	if !ok {
+		return p, usagef("unknown key derivation function %q", kd)
+	}
+	for _, f := range []struct {
+		name      string
+		supported bool
+		zero      bool
+	}{
+		{"time", def.time != 0, p.time == 0},
+		{"memory", def.memory != 0, p.memory == 0},
+		{"parallel", def.parallel != 0, p.parallel == 0},
+		{"hash", def.hash != "", p.hash == ""},
+	} {
+		if !fs.Changed(f.name) {
+			continue
+		}
+		if !f.supported {
+			return p, usagef("%s doesn't support --%s", kd, f.name)
+		}
+		if f.zero {
+			return p, usagef("--%s must not be empty or 0", f.name)
 		}
 	}
-	var dk []byte
+	if p.hash == "" {
+		p.hash = def.hash
+	}
+	if kd == "pbkdf2" {
+		if hashes[p.hash] == nil {
+			return p, usagef("unknown hash %q", p.hash)
+		}
+		def.time = pbkdf2Time[p.hash]
+		if p.time == 0 && def.time == 0 {
+			return p, usagef("there is no recommended default for pbkdf2 with %s, set --time", p.hash)
+		}
+	}
+	if p.time == 0 {
+		p.time = def.time
+	}
+	if p.memory == 0 {
+		p.memory = def.memory
+	}
+	if p.parallel == 0 {
+		p.parallel = def.parallel
+	}
 
-	switch opts.Kdname {
-	case "pbkdf2":
-		dk = pbkdf2.Key(pw, salt, opts.Rounds, hashlength, h)
+	switch kd {
+	case "argon2id", "argon2i", "argon2d":
+		// the library silently raises smaller values
+		if p.memory < 8*uint32(p.parallel) {
+			return p, usagef("argon2 needs at least 8 KiB memory per parallelism, got %d KiB for %d", p.memory, p.parallel)
+		}
 	case "scrypt":
-		dk, err = scrypt.Key(pw, salt, 1<<uint(opts.Cost), 8, 1, 32)
-		if err != nil {
-			log.Fatal("Error: ", "in scrypt: ", err)
+		if p.memory < 2 || bits.OnesCount32(p.memory) != 1 {
+			return p, usagef("scrypt needs a power of two as memory, got %d", p.memory)
 		}
 	case "bcrypt":
-		if opts.Cost < bcrypt.MinCost || opts.Cost > bcrypt.MaxCost {
-			log.Fatal("Error: ", "bcrypt: unsupported cost value")
+		// the library silently replaces smaller values with its default
+		if p.time < uint32(bcrypt.MinCost) || p.time > uint32(bcrypt.MaxCost) {
+			return p, usagef("bcrypt time must be between %d and %d, got %d", bcrypt.MinCost, bcrypt.MaxCost, p.time)
 		}
-		dk, err = bcrypt.GenerateFromPassword(pw, opts.Cost)
-		if err != nil {
-			log.Fatal("Error: ", "in bcrypt: ", err)
+	}
+	return p, nil
+}
+
+// derive returns the PHC string up to the salt, and the derived key.
+func derive(kd string, p params, pw, salt []byte) (prefix string, dk []byte, err error) {
+	switch kd {
+	case "argon2id", "argon2i", "argon2d":
+		prefix = fmt.Sprintf("$%s$v=%d$m=%d,t=%d,p=%d", kd, argon2.Version, p.memory, p.time, p.parallel)
+		switch kd {
+		case "argon2id":
+			dk = argon2.IDKey(pw, salt, p.time, p.memory, p.parallel, keyLen)
+		case "argon2i":
+			dk = argon2.Key(pw, salt, p.time, p.memory, p.parallel, keyLen)
+		case "argon2d":
+			dk = argon2dKey(pw, salt, p.time, p.memory, p.parallel, keyLen)
 		}
-		// safeguard against bcrypt working with wrong cost value
-		if realCost, err := bcrypt.Cost(dk); err != nil {
-			panic(err)
-		} else if opts.Cost != realCost {
-			log.Fatal("Error: ", "bcrypt did not generate hash with user provided cost value")
-		}
-	case "argon2":
-		// FIXME - add support for arguments and different argon functions
-		dk = argon2.IDKey(pw, salt, 1, 64*1024, 4, 32)
+	case "scrypt":
+		prefix = fmt.Sprintf("$scrypt$ln=%d,r=%d,p=%d", bits.TrailingZeros32(p.memory), scryptR, p.parallel)
+		dk, err = scrypt.Key(pw, salt, int(p.memory), scryptR, int(p.parallel), keyLen)
+	case "pbkdf2":
+		h := hashes[p.hash]
+		prefix = fmt.Sprintf("$pbkdf2-%s$i=%d", p.hash, p.time)
+		dk, err = pbkdf2.Key(h, string(pw), salt, int(p.time), h().Size())
 	default:
-		log.Fatal("Error: unknown key derivation")
+		err = errors.New("not implemented")
 	}
+	return prefix, dk, err
+}
 
-	if opts.Hmacenc != "" {
-		hmacEnc := hmac.New(h, hmacencBin)
-		if _, err = hmacEnc.Write(dk); err != nil {
-			log.Fatal("Error: error encrypting hash with hmac: ", err)
-		}
-		dk = hmacEnc.Sum(nil)
-	}
+// PHC strings use standard base64 without padding.
+func encodeB64(b []byte) string {
+	return base64.RawStdEncoding.EncodeToString(b)
+}
 
-	if opts.Sha3enc != "" {
-		// FIXME encrypt with sha3
-	}
-
-	saltB64 := base64.URLEncoding.EncodeToString(salt)
-	pwhashB64 := base64.URLEncoding.EncodeToString(dk)
-
-	fmt.Printf("%s$%s\n", saltB64, pwhashB64)
-	//fmt.Printf("%x\n", dk)
+// decodeB64 accepts the standard and the url safe alphabet, with or without padding.
+func decodeB64(s string) ([]byte, error) {
+	s = strings.NewReplacer("-", "+", "_", "/").Replace(strings.TrimRight(s, "="))
+	return base64.RawStdEncoding.Strict().DecodeString(s)
 }

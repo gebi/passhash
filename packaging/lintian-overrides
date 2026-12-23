@@ -1,0 +1,4 @@
+# Go binaries are statically linked
+passhash: statically-linked-binary [usr/bin/passhash]
+# the changelog is part of the GitHub release
+passhash: no-changelog usr/share/doc/passhash/changelog.gz (native package)

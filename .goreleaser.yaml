@@ -1,0 +1,79 @@
+# Release configuration, see https://goreleaser.com
+# Test locally with: goreleaser release --snapshot --clean
+version: 2
+
+project_name: passhash
+
+before:
+  hooks:
+    # debian wants man pages compressed
+    - sh -c "gzip -9n -c packaging/passhash.1 > packaging/passhash.1.gz"
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+
+nfpms:
+  - package_name: passhash
+    formats: [deb]
+    maintainer: Michael Gebetsroither <mgebetsroither@mgit.at>
+    description: |-
+      create password hashes with argon2, scrypt, bcrypt or pbkdf2
+      Prints self-describing hashes with safe default parameters, optionally
+      protected with a secret key (HMAC or KMAC256).
+    homepage: https://github.com/gebi/passhash
+    license: Apache-2.0
+    section: utils
+    priority: optional
+    bindir: /usr/bin
+    contents:
+      - src: packaging/copyright
+        dst: /usr/share/doc/passhash/copyright
+        file_info:
+          mode: 0644
+      - src: packaging/passhash.1.gz
+        dst: /usr/share/man/man1/passhash.1.gz
+        file_info:
+          mode: 0644
+      - src: packaging/lintian-overrides
+        dst: /usr/share/lintian/overrides/passhash
+        file_info:
+          mode: 0644
+    mtime: "{{ .CommitDate }}"
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot+{{ .ShortCommit }}"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+
+release:
+  # the release is created as draft, to be reviewed and published by hand
+  draft: true
