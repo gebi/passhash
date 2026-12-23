@@ -35,7 +35,7 @@ $ go install github.com/gebi/passhash@latest
 Every release artifact has a signed build provenance attestation: it proves the
 file was built by this repository's release workflow from the tagged commit.
 ```sh
-$ gh attestation verify passhash_1.0.0_linux_amd64.tar.gz -R gebi/passhash
+$ gh attestation verify passhash_0.9.0_linux_amd64.tar.gz -R gebi/passhash
 ```
 
 ## Usage:
@@ -140,7 +140,7 @@ The key must have at least 16 bytes.
 * `bcrypt` is not supported: its verifiers need the original bcrypt string.
 
 ## Hashes from older versions
-Versions before 1.0 printed `salt$hash` in url safe base64, without the parameters.
+Versions before 0.9 printed `salt$hash` in url safe base64, without the parameters.
 The same hash bytes come from:
 
 | old | new |
