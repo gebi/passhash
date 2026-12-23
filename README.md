@@ -61,7 +61,7 @@ chosen function doesn't support (`-`) is an error.
 |---|---|---|---|---|
 | `argon2id` (default), `argon2i`, `argon2d` | 3 passes | 64M | 4 | - |
 | `scrypt` (r=8) | - | 128M (N=2^17) | 1 | - |
-| `yescrypt` | - | 64M | - | - |
+| `yescrypt` | - | 16M | - | - |
 | `bcrypt` | 14 (log2) | - | - | - |
 | `pbkdf2` | 600000 iterations | - | - | `sha256` |
 
@@ -74,7 +74,7 @@ and can be raised in any release: set the options explicitly if you depend on th
 
 * `argon2d` is not resistant against side channel attacks, prefer `argon2id`.
 * `scrypt` and `yescrypt` need a power of two as memory, `yescrypt` between `1M` and `1G`.
-* `yescrypt` defaults to the same memory as argon2, libxcrypt uses `16M`. The hashes work in `/etc/shadow` on systems that use libxcrypt.
+* `yescrypt` uses the default of libxcrypt, the same as Debian 13 and 14. The hashes work in `/etc/shadow` on systems that use libxcrypt.
 * `bcrypt` generates its own salt and supports passwords up to 72 bytes.
 * `pbkdf2` defaults to 220000 iterations for `sha512` and 1400000 for `sha1`; all
   other hashes need an explicit `--time`.
@@ -98,7 +98,7 @@ secret key need the same `--mac-key-file` or `--mac-raw-key-file`.
 $argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>
 $scrypt$ln=17,r=8,p=1$<salt>$<hash>
 $pbkdf2-sha256$i=600000$<salt>$<hash>
-$y$jBT$<salt>$<hash>
+$y$j9T$<salt>$<hash>
 $2a$14$<bcrypt salt and hash>
 ```
 Salt and hash are standard base64 without padding. yescrypt uses the base64 variant of

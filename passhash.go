@@ -77,8 +77,8 @@ var defaults = map[string]params{
 	"argon2d":  {time: 3, memory: 64 * 1024, parallel: 4},
 	// OWASP
 	"scrypt": {memory: 128 * 1024, parallel: 1},
-	// the same memory as argon2, four times the default of libxcrypt
-	"yescrypt": {memory: 64 * 1024},
+	// default of libxcrypt, which Debian uses for /etc/shadow
+	"yescrypt": {memory: 16 * 1024},
 	"bcrypt":   {time: 14},
 	"pbkdf2":   {time: pbkdf2Time["sha256"], hash: "sha256"},
 }
@@ -143,7 +143,7 @@ Defaults per key derivation function (- is not supported):
   kd                         time     memory  parallel  hash
   argon2id, argon2i, argon2d 3        64M     4         -
   scrypt                     -        128M    1         -
-  yescrypt                   -        64M     -         -
+  yescrypt                   -        16M     -         -
   bcrypt                     14       -       -         -
   pbkdf2                     600000   -       -         sha256
                              220000   -       -         sha512
